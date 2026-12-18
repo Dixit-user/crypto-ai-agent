@@ -119,6 +119,7 @@ price, and the chart stays in USDT. Change the default with `DISPLAY_CURRENCY` /
 - Exact confluence signals require trend alignment, momentum trigger, CVD/OI derivatives confirmation, and confirmed candlestick or support/resistance price action.
 - Trade plans use 1.5x ATR15m stop losses, nearest 15m structure targets, and reject setups below 1:2 risk/reward.
 - Position sizing defaults to 1% account risk and supports 1-2% configured risk.
+- High-RVOL momentum mode relaxes ATR and 1m price-change caps; base limits are ATR1m 2%, ATR3m 3%, and 1m move 5%.
 - Historical parameter grids are available through `python scripts/backtester.py --symbol ETHUSDT --days 90`.
 
 Useful flags / env for a quick local run:

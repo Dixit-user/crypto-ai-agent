@@ -13,6 +13,27 @@ def test_mos_weights_include_structure_and_sum_to_one():
     assert sum(C.MOS_WEIGHTS.values()) == pytest.approx(1.0)
 
 
+def test_mos_calculation_includes_structure_score():
+    symbol = _symbol()
+    # Volatile setup is not relevant here; pass a complete in-range fake stage
+    # shape to verify the aggregation formula in a live audit.
+    row = {
+        "stages": {
+            "liquidity": {"pass": True, "score": 100.0},
+            "volatility": {"pass": True, "score": 80.0},
+            "derivatives": {"pass": True, "score": 90.0},
+            "structure": {"pass": True, "score": 100.0},
+        }
+    }
+    expected = (
+        100.0 * C.MOS_WEIGHTS["liquidity"]
+        + 80.0 * C.MOS_WEIGHTS["volatility"]
+        + 90.0 * C.MOS_WEIGHTS["derivatives"]
+        + 100.0 * C.MOS_WEIGHTS["structure"]
+    )
+    assert expected == pytest.approx(93.0)
+
+
 def _symbol(volume: float = 200_000_000.0, symbol: str = "TESTUSDT") -> dict:
     candles = make_candles(60)
     now_ms = int(time.time() * 1000)

@@ -100,6 +100,31 @@ def test_volatility_uses_normalized_atr_expansion():
     assert score >= 0
 
 
+def test_high_rvol_momentum_relaxes_volatility_caps():
+    candles = make_candles(120)
+    now_ms = int(__import__("time").time() * 1000)
+    for index, candle in enumerate(candles):
+        candle["time"] = now_ms - (len(candles) - index) * 60_000
+    last = candles[-1]
+    last.update({"high": last["close"] + 3.0, "low": last["close"] - 1.0,
+                 "volume": 5000.0})
+    for candle in candles[-10:-1]:
+        candle["volume"] = 100.0
+    symbol = {
+        "current_price": last["close"],
+        "price_1m_ago": candles[-2]["close"],
+        "candles_1m": candles,
+        "candles_3m": candles[::3],
+        "adaptive_volatility_limits": {},
+    }
+    ok, _score = check_volatility(symbol)
+    assert ok is True
+    assert symbol["momentum_mode"] is True
+    assert symbol["effective_atr_1m_max_pct"] == 4.0
+    assert symbol["effective_atr_3m_max_pct"] == 6.0
+    assert symbol["effective_price_change_max_pct"] == 10.0
+
+
 def test_indicators_basic():
     candles = make_candles(80)
     assert ema([1, 2, 3, 4, 5], 3) > 0

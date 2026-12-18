@@ -26,12 +26,12 @@ LIQUIDITY_TIER_C_MIN_VOLUME = 2_000_000.0    # Tier C: $2M–$10M
 INITIAL_MAX_SPREAD_PCT = 0.15                  # Initial spread threshold (percent)
 
 ATR_1M_MIN_PCT = 0.01      # Lowered to catch more opportunities
-ATR_1M_MAX_PCT = 0.80
+ATR_1M_MAX_PCT = 2.00
 ATR_3M_MIN_PCT = 0.05      # Lowered from 0.20
-ATR_3M_MAX_PCT = 1.00
+ATR_3M_MAX_PCT = 3.00
 MIN_RVOL = 0.5             # Lowered from 1.0 to catch more symbols
 PRICE_CHANGE_MIN_PCT = 0.01 # Lowered from 0.1 to catch more moves
-PRICE_CHANGE_MAX_PCT = 1.5
+PRICE_CHANGE_MAX_PCT = 5.0
 
 Taker_RATIO_LONG = 1.2
 Taker_RATIO_SHORT = 0.8
