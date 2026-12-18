@@ -364,7 +364,14 @@ def calculate_all_indicators(symbol_data: SymbolData) -> SymbolData:
         "recent_5m_low": min(float(c["low"]) for c in candles_1m[-C.RECENT_HIGH_LOW_BARS:]),
     })
 
-    symbol_data.update(nearest_sr_distance(candles_1m, current_price))
+    sr_1m = nearest_sr_distance(candles_1m, current_price)
+    existing_support = symbol_data.get("nearest_support_price")
+    existing_resistance = symbol_data.get("nearest_resistance_price")
+    symbol_data.update(sr_1m)
+    if existing_support:
+        symbol_data["nearest_support_price"] = float(existing_support)
+    if existing_resistance:
+        symbol_data["nearest_resistance_price"] = float(existing_resistance)
     lookback = candles_1m[-C.RVOL_LOOKBACK:] if len(candles_1m) >= C.RVOL_LOOKBACK else candles_1m
     avg_volume = mean([float(c.get("volume", 0.0)) for c in lookback])
     symbol_data["volume_spike"] = bool(avg_volume and float(candles_1m[-1].get("volume", 0.0)) >= avg_volume * 2.0)

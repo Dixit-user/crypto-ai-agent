@@ -180,10 +180,12 @@ def test_market_structure_rejects_btc_chaos():
 
 
 def test_position_sizing_and_leverage_caps():
-    sizing, reason = calculate_position_size(10_000, 100.0, 99.0, risk_per_trade_pct=0.5)
+    sizing, reason = calculate_position_size(10_000, 100.0, 99.0, risk_per_trade_pct=1.0)
     assert reason == "OK"
     assert sizing is not None
-    assert sizing["position_size_usdt"] > 0
+    assert sizing["risk_amount_usdt"] == 100.0
+    assert sizing["position_size_coins"] == 100.0
+    assert sizing["position_size_usdt"] == 10_000.0
 
     leverage, lev_reason = calculate_required_leverage(15_000, 1000, max_leverage=10)
     assert leverage is None

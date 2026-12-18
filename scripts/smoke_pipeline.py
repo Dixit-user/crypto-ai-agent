@@ -7,7 +7,7 @@ from engine.prediction import calculate_probability, calculate_trade_parameters
 from engine.risk_manager import evaluate_risk
 from engine.scoring import calculate_tqs
 from filters.scanner import scan_universe
-from utils.helpers import now_utc
+from utils.helpers import aggregate_candles, now_utc
 
 
 def synthetic_snapshot() -> dict:
@@ -69,6 +69,9 @@ def synthetic_snapshot() -> dict:
         "macro_event_soon": False,
         "current_spread_pct": 0.01,
         "high_impact_news_soon": False,
+        "candles_15m": aggregate_candles(candles, 15),
+        "nearest_resistance_price": 104.0,
+        "nearest_support_price": 98.0,
     })
     return snapshot
 

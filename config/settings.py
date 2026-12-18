@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     # ---- Account / risk -------------------------------------------------- #
     ACCOUNT_BALANCE_USDT: float = 10_000.0
     AVAILABLE_MARGIN_USDT: float = 2_000.0
-    RISK_PER_TRADE_PCT: float = 0.5
+    RISK_PER_TRADE_PCT: float = 1.0
     MAX_LEVERAGE: float = 10.0
     OUTPUT_TOP_N: int = 5
     WATCH_STRONG_CONFIDENCE: int = 70   # radar: "strong watch" vs "early idea"
@@ -173,8 +173,8 @@ class Settings(BaseSettings):
     @field_validator("RISK_PER_TRADE_PCT")
     @classmethod
     def _valid_risk(cls, value: float) -> float:
-        if not 0 < value <= 5:
-            raise ValueError("RISK_PER_TRADE_PCT must be between 0 and 5")
+        if not 0 < value <= 2:
+            raise ValueError("RISK_PER_TRADE_PCT must be between 0 and 2")
         return value
 
     @field_validator("WHALE_TRADE_MIN_USDT")

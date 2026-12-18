@@ -252,7 +252,7 @@ def _pattern_stop(plan: dict[str, Any], entry: float, direction: str,
 
 
 def _enforce_targets(plan: dict[str, Any], direction: str) -> dict[str, Any]:
-    """Guarantee the requested 1:2 / 1:3 target layout."""
+    """Preserve the structure TP; ensure a 3R extension is available."""
     entry = _num(plan.get("entry"))
     stop = _num(plan.get("stop_loss"))
     if not entry or not stop:
@@ -262,9 +262,18 @@ def _enforce_targets(plan: dict[str, Any], direction: str) -> dict[str, Any]:
         return plan
     sign = 1.0 if direction == "LONG" else -1.0
     plan = dict(plan)
-    plan["target_1"] = entry + sign * risk * C.TARGET_1_RR
+    target_1 = _num(plan.get("target_1"))
+    if target_1 is not None and target_1 > 0:
+        structure_rr = abs(target_1 - entry) / risk
+        if structure_rr < C.MIN_RR:
+            plan["trade_plan_status"] = "REJECTED"
+            plan["risk_reward"] = float(structure_rr)
+            return plan
+    else:
+        plan["trade_plan_status"] = "REJECTED"
+        return plan
     plan["target_2"] = entry + sign * risk * C.TARGET_2_RR
-    plan["risk_reward"] = float(C.TARGET_1_RR)
+    plan["risk_reward"] = float(structure_rr)
     return plan
 
 

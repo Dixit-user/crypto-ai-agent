@@ -4,9 +4,10 @@ from __future__ import annotations
 from typing import Any
 
 from analysis.order_book import check_liquidity_void
+from analysis.indicators import atr
 from config import constants as C
 from data.types import SymbolData
-from utils.helpers import clamp, safe_div
+from utils.helpers import aggregate_candles, clamp, safe_div
 
 
 def calculate_epr(symbol_data: SymbolData, direction: str) -> dict[str, float | None]:
@@ -24,7 +25,7 @@ def calculate_epr(symbol_data: SymbolData, direction: str) -> dict[str, float | 
 
 
 def calculate_trade_parameters(symbol_data: SymbolData, direction: str) -> dict[str, Any]:
-    """Entry zone, volatility-based stop, 1:2 / 1:3 targets and R:R."""
+    """Structure-validated entry, ATR15m stop, and nearest S/R target."""
     candles = symbol_data.get("candles_1m") or []
     price = float(symbol_data.get("current_price", 0.0))
     atr_1m = float(symbol_data.get("atr_1m", 0.0))
@@ -33,40 +34,77 @@ def calculate_trade_parameters(symbol_data: SymbolData, direction: str) -> dict[
     atr_1m = atr_1m or price * 0.003
     buffer = atr_1m * C.ENTRY_ATR_BUFFER
 
-    if direction == "LONG":
-        entry_zone_min = price
-        entry_zone_max = price + buffer
-        entry = entry_zone_min
-        recent_swing = min(float(c["low"]) for c in candles[-C.SWING_LOOKBACK:])
-        stop_loss = recent_swing - (atr_1m * C.SL_ATR_BUFFER)
-        distance_to_sl = max(entry - stop_loss, atr_1m * 0.1)
-        target_1 = entry + distance_to_sl * C.TARGET_1_RR
-        target_2 = entry + distance_to_sl * C.TARGET_2_RR
+    candles_15m = symbol_data.get("candles_15m") or aggregate_candles(candles, 15)
+    atr_15m = float(symbol_data.get("atr_15m", 0.0))
+    if atr_15m <= 0:
+        atr_15m = atr(candles_15m, C.ATR_PERIOD) if candles_15m else atr_1m
+
+    if candles_15m:
+        fallback_resistance = min(
+            (float(c["high"]) for c in candles_15m[-240:] if float(c["high"]) > price),
+            default=0.0,
+        )
+        fallback_support = max(
+            (float(c["low"]) for c in candles_15m[-240:] if float(c["low"]) < price),
+            default=0.0,
+        )
     else:
+        fallback_resistance = fallback_support = 0.0
+
+    if direction == "LONG":
+        entry = price
         entry_zone_min = price - buffer
-        entry_zone_max = price
-        entry = entry_zone_max
-        recent_swing = max(float(c["high"]) for c in candles[-C.SWING_LOOKBACK:])
-        stop_loss = recent_swing + (atr_1m * C.SL_ATR_BUFFER)
-        distance_to_sl = max(stop_loss - entry, atr_1m * 0.1)
-        target_1 = entry - distance_to_sl * C.TARGET_1_RR
-        target_2 = entry - distance_to_sl * C.TARGET_2_RR
+        entry_zone_max = price + buffer
+        stop_loss = entry - (1.5 * atr_15m)
+        structure_target = float(symbol_data.get("nearest_resistance_price", 0.0) or fallback_resistance)
+    else:
+        entry = price
+        entry_zone_min = price - buffer
+        entry_zone_max = price + buffer
+        stop_loss = entry + (1.5 * atr_15m)
+        structure_target = float(symbol_data.get("nearest_support_price", 0.0) or fallback_support)
 
-    # A void edge can only be used when it sits inside the T1-T2 band and keeps 1:2.
+    distance_to_sl = abs(entry - stop_loss)
+    if distance_to_sl <= 0:
+        return {"error": "Invalid ATR15m stop loss"}
+
+    if direction == "LONG":
+        if structure_target <= entry:
+            structure_target = 0.0
+        target_1 = structure_target
+        target_2 = max(entry + 3.0 * distance_to_sl, target_1 + 0.25 * distance_to_sl)
+    else:
+        if structure_target >= entry or structure_target <= 0:
+            structure_target = 0.0
+        target_1 = structure_target
+        target_2 = min(entry - 3.0 * distance_to_sl, target_1 - 0.25 * distance_to_sl)
+
+    if target_1 <= 0:
+        return {
+            "error": "No valid nearest structure target",
+            "entry": entry,
+            "stop_loss": stop_loss,
+            "target_1": None,
+            "target_2": None,
+            "risk_reward": 0.0,
+            "atr_15m": atr_15m,
+        }
+
+    risk_reward = round(safe_div(abs(target_1 - entry), distance_to_sl), 4)
+    if risk_reward < C.MIN_RR:
+        return {
+            "error": f"Nearest structure RR {risk_reward:.2f} below 2:1",
+            "entry": entry,
+            "stop_loss": stop_loss,
+            "target_1": target_1,
+            "target_2": target_2,
+            "risk_reward": risk_reward,
+            "distance_to_sl": distance_to_sl,
+            "atr_15m": atr_15m,
+            "structure_target": structure_target,
+        }
+
     epr = calculate_epr(symbol_data, direction)
-    void_edge = epr.get("void_edge")
-    if void_edge:
-        edge = float(void_edge)
-        if direction == "LONG" and target_1 < edge <= target_2:
-            candidate = edge
-        elif direction == "SHORT" and target_2 <= edge < target_1:
-            candidate = edge
-        else:
-            candidate = target_1
-        if safe_div(abs(candidate - entry), abs(entry - stop_loss)) >= C.MIN_RR:
-            target_1 = candidate
-
-    risk_reward = round(safe_div(abs(target_1 - entry), abs(entry - stop_loss)), 4)
     return {
         "entry_zone": {"min": entry_zone_min, "max": entry_zone_max},
         "entry": entry,
@@ -76,6 +114,8 @@ def calculate_trade_parameters(symbol_data: SymbolData, direction: str) -> dict[
         "risk_reward": risk_reward,
         "distance_to_sl": distance_to_sl,
         "epr": epr,
+        "atr_15m": atr_15m,
+        "structure_target": structure_target,
     }
 
 

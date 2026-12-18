@@ -117,6 +117,9 @@ price, and the chart stays in USDT. Change the default with `DISPLAY_CURRENCY` /
 - Liquidity ranking uses universe percentile rank; the default threshold keeps the top 30% of quote-volume symbols.
 - Volatility scoring uses normalized ATR (`current ATR / 30-day average ATR`); expansion above 1.20 adds bullish momentum evidence.
 - Exact confluence signals require trend alignment, momentum trigger, CVD/OI derivatives confirmation, and confirmed candlestick or support/resistance price action.
+- Trade plans use 1.5x ATR15m stop losses, nearest 15m structure targets, and reject setups below 1:2 risk/reward.
+- Position sizing defaults to 1% account risk and supports 1-2% configured risk.
+- Historical parameter grids are available through `python scripts/backtester.py --symbol ETHUSDT --days 90`.
 
 Useful flags / env for a quick local run:
 

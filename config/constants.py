@@ -118,7 +118,7 @@ PROB_FUNDING_EXTREME = 0.0003
 # --------------------------------------------------------------------------- #
 # Phase 6 - Risk
 # --------------------------------------------------------------------------- #
-DEFAULT_RISK_PER_TRADE_PCT = 0.5
+DEFAULT_RISK_PER_TRADE_PCT = 1.0
 MAX_LEVERAGE = 10.0
 TQS_THRESHOLD = 75.0
 MIN_RR = 2.0

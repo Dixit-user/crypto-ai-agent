@@ -6,8 +6,46 @@ from filters.scanner import scan_universe
 from scripts.smoke_pipeline import synthetic_snapshot
 
 
+def test_atr15_structure_rr_and_position_size():
+    data = synthetic_snapshot()
+    data["candles_15m"] = [
+        {
+            "time": candle["time"],
+            "open": candle["open"],
+            "high": candle["high"],
+            "low": candle["low"],
+            "close": candle["close"],
+            "volume": candle["volume"],
+        }
+        for candle in data["candles_1m"][::15]
+    ]
+    data["nearest_resistance_price"] = 104.0
+    data["nearest_support_price"] = 98.0
+    long_plan = calculate_trade_parameters(data, "LONG")
+    assert "error" not in long_plan
+    atr_15m = float(long_plan["atr_15m"])
+    assert long_plan["stop_loss"] == long_plan["entry"] - 1.5 * atr_15m
+    assert long_plan["target_1"] == 104.0
+    assert long_plan["risk_reward"] >= 2.0
+
+    short_plan = calculate_trade_parameters(data, "SHORT")
+    assert "error" not in short_plan
+    assert short_plan["stop_loss"] == short_plan["entry"] + 1.5 * float(short_plan["atr_15m"])
+
+
+def test_nearest_structure_below_two_r_rejects_trade():
+    data = synthetic_snapshot()
+    data["nearest_resistance_price"] = 100.2
+    data["nearest_support_price"] = 99.8
+    plan = calculate_trade_parameters(data, "LONG")
+    assert "error" in plan
+    assert "RR" in plan["error"]
+
+
 def test_full_scan_to_risk_pipeline():
     data = synthetic_snapshot()
+    data["nearest_resistance_price"] = 104.0
+    data["nearest_support_price"] = 98.0
     shortlist = scan_universe({"ETHUSDT": data}, {"price_change_1m_pct": 0.1})
     assert shortlist, "synthetic momentum snapshot should pass the four filters"
     assert shortlist[0]["mos"] >= 70
@@ -41,6 +79,8 @@ def test_full_scan_to_risk_pipeline():
 
 def test_negative_news_hard_rejects_probability():
     data = synthetic_snapshot()
+    data["nearest_resistance_price"] = 104.0
+    data["nearest_support_price"] = 98.0
     params = calculate_trade_parameters(data, "LONG")
     clean = calculate_probability(data, "LONG", "Micro-Momentum")
     data["negative_news_detected"] = True
