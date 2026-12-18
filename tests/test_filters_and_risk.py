@@ -1,0 +1,152 @@
+from analysis.indicators import adx, atr, bollinger_bands, ema, rsi, stochastic, vwap
+from analysis.market_intelligence import adaptive_volatility_limits, market_regime, volume_profile
+from data.data_sync import MarketState
+from engine.risk_manager import calculate_position_size, calculate_required_leverage, check_circuit_breakers
+from filters.liquidity import check_liquidity
+from filters.market_structure import check_market_structure
+from utils.helpers import clamp, pct_change, safe_div
+
+
+def make_candles(count=120, base=100.0, step=0.05):
+    candles = []
+    price = base
+    for i in range(count):
+        price += step
+        candles.append({
+            "time": 1700000000000 + i * 60000,
+            "open": price - 0.02,
+            "high": price + 0.04,
+            "low": price - 0.04,
+            "close": price,
+            "volume": 1000 + i,
+            "quote_volume": (1000 + i) * price,
+            "trades_count": 100 + i,
+        })
+    return candles
+
+
+def test_safe_div_helpers():
+    assert safe_div(1, 0) == 0.0
+    assert pct_change(101, 100) == 1.0
+    assert clamp(10, 0, 5) == 5
+
+
+def test_liquidity_pass_and_fail():
+    candles = make_candles(60)
+    symbol = {
+        "quote_volume_24h": 200_000_000.0,
+        "best_bid": 100.0,
+        "best_ask": 100.01,
+        "bids": [{"price": 100.0, "qty": 1000}] * 5,
+        "asks": [{"price": 100.01, "qty": 1000}] * 5,
+        "last_3_candles": candles[-3:],
+    }
+    ok, score = check_liquidity(symbol)
+    assert ok is True
+    assert score >= 0
+
+    symbol_bad = dict(symbol)
+    symbol_bad["quote_volume_24h"] = 1_000.0
+    ok2, reason = check_liquidity(symbol_bad)
+    assert ok2 is False
+    assert "Volume" in str(reason)
+
+
+def test_indicators_basic():
+    candles = make_candles(80)
+    assert ema([1, 2, 3, 4, 5], 3) > 0
+    assert atr(candles, 14) > 0
+    assert 0 <= rsi(candles, 14) <= 100
+    assert vwap(candles) > 0
+    middle, upper, lower, width = bollinger_bands([float(c["close"]) for c in candles])
+    assert lower <= middle <= upper
+    assert width >= 0
+    stochastic_k, stochastic_d = stochastic(candles)
+    assert 0 <= stochastic_k <= 100
+    assert 0 <= stochastic_d <= 100
+    adx_value, plus_di, minus_di = adx(candles)
+    assert adx_value >= 0
+    assert plus_di >= 0
+    assert minus_di >= 0
+
+
+def test_market_intelligence_volume_profile_and_regime():
+    candles = make_candles(100)
+    profile = volume_profile(candles)
+    assert profile["poc"] > 0
+    assert profile["value_area_high"] >= profile["poc"] >= profile["value_area_low"]
+    assert isinstance(profile["high_volume_nodes"], list)
+
+    symbol = {
+        "candles_1m": candles,
+        "atr_1m_pct": 0.20,
+        "adx": 30.0,
+    }
+    regime = market_regime(symbol)
+    assert regime["regime"] in {"trending", "ranging", "transitional", "unknown"}
+    assert regime["volatility"] in {"high", "normal", "low", "unknown"}
+
+    adaptive = adaptive_volatility_limits(symbol)
+    assert not adaptive or adaptive["min_atr_pct"] <= adaptive["max_atr_pct"]
+
+
+def test_liquidation_force_order_metrics():
+    state = MarketState()
+    state.seed_symbol("BTCUSDT", {
+        "symbol": "BTCUSDT",
+        "current_price": 100.0,
+        "candles_1m": make_candles(60),
+    })
+    now_ms = 1_700_000_000_000
+    for side in ("SELL", "SELL", "BUY"):
+        state.update_force_order({
+            "o": {
+                "s": "BTCUSDT",
+                "S": side,
+                "q": "2",
+                "ap": "100",
+                "T": now_ms,
+            }
+        })
+    snapshot = state.snapshot("BTCUSDT")
+    assert snapshot is not None
+    assert snapshot["liquidation_events_15m"] == 3
+    assert snapshot["liquidation_15m_notional"] == 600.0
+    assert snapshot["liquidation_dominant_side"] == "LONG"
+    assert snapshot["liquidation_cascade_score"] > 0
+
+
+def test_market_structure_rejects_btc_chaos():
+    candles = make_candles(60)
+    symbol = {
+        "current_price": 100.0,
+        "vwap": 99.5,
+        "ema_9": 99.8,
+        "ema_21": 99.6,
+        "nearest_support_resistance_distance_pct": 2.0,
+    }
+    btc = {"price_change_1m_pct": 1.5}
+    ok, reason = check_market_structure(symbol, btc)
+    assert ok is False
+    assert "BTC" in str(reason)
+
+
+def test_position_sizing_and_leverage_caps():
+    sizing, reason = calculate_position_size(10_000, 100.0, 99.0, risk_per_trade_pct=0.5)
+    assert reason == "OK"
+    assert sizing is not None
+    assert sizing["position_size_usdt"] > 0
+
+    leverage, lev_reason = calculate_required_leverage(15_000, 1000, max_leverage=10)
+    assert leverage is None
+    assert "too high" in lev_reason.lower()
+
+
+def test_circuit_breakers():
+    paused, reason = check_circuit_breakers(
+        account_data={"starting_balance": 10_000, "daily_pnl": -500},
+        active_signals=[],
+        market_data={},
+    )
+    assert paused is True
+    assert "loss limit" in reason.lower()

@@ -1,0 +1,68 @@
+"""Filter 2 - Micro-Volatility (Phase 2)."""
+from __future__ import annotations
+
+from typing import Tuple, Union
+
+from analysis.indicators import atr
+from config import constants as C
+from data.types import SymbolData
+from utils.helpers import age_ms, clamp, pct_change, safe_div
+
+
+def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
+    """Return (True, volatility_score) or (False, reason)."""
+    candles_1m = symbol_data.get("candles_1m", [])
+    candles_3m = symbol_data.get("candles_3m", [])
+    current_price = float(symbol_data.get("current_price", 0.0))
+    if current_price <= 0 or len(candles_1m) < C.ATR_PERIOD + 1:
+        return False, "Insufficient 1m candle history"
+
+    # Reject stale data: if the latest candle is older than MAX_DATA_AGE_MS,
+    # the WebSocket/REST reconciliation is not keeping up.
+    data_age_ms = age_ms(symbol_data)
+    if data_age_ms is not None and data_age_ms > C.MAX_DATA_AGE_MS:
+        return False, f"Stale data: last candle {data_age_ms / 1000:.0f}s old"
+
+    atr_1m = float(symbol_data.get("atr_1m") or atr(candles_1m, C.ATR_PERIOD))
+    atr_1m_pct = safe_div(atr_1m, current_price) * 100.0
+    adaptive = symbol_data.get("adaptive_volatility_limits") or {}
+    adaptive_min = float(adaptive.get("min_atr_pct", C.ATR_1M_MIN_PCT))
+    adaptive_max = float(adaptive.get("max_atr_pct", C.ATR_1M_MAX_PCT))
+    # Percentile bounds are guards, not a replacement for safe absolute limits.
+    # The margins preserve adaptation while preventing 10-period overfit.
+    min_atr = max(C.ATR_1M_MIN_PCT, adaptive_min * 0.5)
+    max_atr = min(C.ATR_1M_MAX_PCT, adaptive_max * 2.0)
+    if not (min_atr <= atr_1m_pct <= max_atr):
+        return False, f"1m ATR out of adaptive range [{min_atr:.3f}%, {max_atr:.3f}%]: {atr_1m_pct:.3f}%"
+
+    atr_3m = float(symbol_data.get("atr_3m") or atr(candles_3m, C.ATR_PERIOD) or atr_1m)
+    atr_3m_pct = safe_div(atr_3m, current_price) * 100.0
+    if not (C.ATR_3M_MIN_PCT <= atr_3m_pct <= C.ATR_3M_MAX_PCT):
+        return False, f"3m ATR out of range: {atr_3m_pct:.3f}%"
+
+    lookback = candles_1m[-C.RVOL_LOOKBACK:] if len(candles_1m) >= C.RVOL_LOOKBACK else candles_1m
+    avg_volume_1m = sum(float(c.get("volume", 0.0)) for c in lookback) / max(len(lookback), 1)
+    current_volume = float(candles_1m[-1].get("volume", 0.0))
+    rvol = safe_div(current_volume, avg_volume_1m, default=0.0)
+    if rvol < C.MIN_RVOL:
+        return False, f"RVOL too low: {rvol:.2f}"
+
+    price_1m_ago = float(symbol_data.get("price_1m_ago") or candles_1m[-2]["close"])
+    price_change_1m = abs(pct_change(current_price, price_1m_ago))
+    if not (C.PRICE_CHANGE_MIN_PCT <= price_change_1m <= C.PRICE_CHANGE_MAX_PCT):
+        return False, f"1m price change out of range: {price_change_1m:.3f}%"
+
+    atr_score = clamp(100.0 - abs(0.5 - atr_1m_pct) * 200.0, 0.0, 100.0)
+    rvol_score = clamp((rvol / 3.0) * 100.0, 0.0, 100.0)
+    volatility_score = atr_score * 0.6 + rvol_score * 0.4
+
+    symbol_data.update({
+        "atr_1m": atr_1m,
+        "atr_3m": atr_3m,
+        "atr_1m_pct": atr_1m_pct,
+        "atr_3m_pct": atr_3m_pct,
+        "rvol": rvol,
+        "price_change_1m_pct": price_change_1m,
+        "volatility_score": volatility_score,
+    })
+    return True, float(volatility_score)
