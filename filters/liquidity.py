@@ -21,7 +21,16 @@ def check_liquidity(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     depth_band = _limit("DEPTH_BAND_PCT", C.DEPTH_BAND_PCT)
 
     quote_volume_24h = float(symbol_data.get("quote_volume_24h", 0.0))
-    if quote_volume_24h < min_volume:
+    volume_percentile = symbol_data.get("volume_percentile")
+    if volume_percentile is not None:
+        percentile = float(volume_percentile)
+        top_cutoff = float(getattr(settings, "LIQUIDITY_PERCENTILE_TOP", 0.30))
+        if percentile < (1.0 - top_cutoff):
+            return False, (
+                f"Volume too low - percentile {percentile * 100:.1f}% "
+                f"< {(1.0 - top_cutoff) * 100:.1f}%"
+            )
+    elif quote_volume_24h < min_volume:
         return False, f"Volume too low: ${quote_volume_24h:,.0f} < ${min_volume:,.0f}"
 
     best_bid = float(symbol_data.get("best_bid", 0.0))
@@ -70,8 +79,12 @@ def check_liquidity(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     if len(last_3) < 3 or any(float(candle.get("volume", 0.0)) <= 0 for candle in last_3):
         return False, "Zero volume candle detected in last 3 minutes"
 
-    vol_score = clamp((quote_volume_24h / 500_000_000.0) * 100.0, 0.0, 100.0)
-    depth_score = clamp((min_depth / 500_000.0) * 100.0, 0.0, 100.0)
+    vol_score = (
+        clamp(float(volume_percentile) * 100.0, 0.0, 100.0)
+        if volume_percentile is not None
+        else clamp((quote_volume_24h / max(min_volume, 1.0)) * 100.0, 0.0, 100.0)
+    )
+    depth_score = clamp((min_depth / max(min_depth_target * 2.0, 1.0)) * 100.0, 0.0, 100.0)
     spread_score = clamp(100.0 - (spread_pct / max(max_spread, 0.0001)) * 100.0, 0.0, 100.0)
     liquidity_score = vol_score * 0.5 + depth_score * 0.3 + spread_score * 0.2
 

@@ -101,7 +101,12 @@ def market_regime(symbol_data: SymbolData) -> dict[str, Any]:
         trend = "ranging"
     else:
         trend = "transitional"
-    volatility = "high" if atr_pct >= 0.50 or realized >= 0.35 else "low" if atr_pct < 0.15 else "normal"
+    normalized_atr = float(symbol_data.get("normalized_atr", 1.0))
+    volatility = (
+        "high" if normalized_atr >= 1.20 or realized >= 0.35
+        else "low" if normalized_atr < 0.80
+        else "normal"
+    )
     trend_strength = min(100.0, adx_value)
     return {
         "regime": trend,

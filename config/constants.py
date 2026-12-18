@@ -12,6 +12,7 @@ MIN_QUOTE_VOLUME_24H = 10_000_000.0      # USDT (retail-scale floor; env-overrid
 MAX_SPREAD_PCT = 0.05                      # percent
 MIN_ORDER_BOOK_DEPTH_USDT = 25_000.0      # USDT on BOTH sides
 DEPTH_BAND_PCT = 0.10                      # cumulative depth band around mid (percent)
+LIQUIDITY_PERCENTILE_TOP = 0.30                      # cumulative depth band around mid (percent)
 MAX_ZERO_VOLUME_CANDLES = 0                # last 3 candles must all trade
 MAX_DATA_AGE_MS = 120_000                  # reject candles older than 2 minutes
 

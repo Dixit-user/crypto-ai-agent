@@ -25,6 +25,19 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
 
     atr_1m = float(symbol_data.get("atr_1m") or atr(candles_1m, C.ATR_PERIOD))
     atr_1m_pct = safe_div(atr_1m, current_price) * 100.0
+    atr_window = candles_1m[-43_200:]
+    atr_history: list[float] = []
+    for end in range(C.ATR_PERIOD, len(atr_window)):
+        window = atr_window[max(0, end - C.ATR_PERIOD):end]
+        if len(window) >= C.ATR_PERIOD:
+            atr_history.append(atr(window, C.ATR_PERIOD))
+    atr_30d_avg = (
+        sum(atr_history) / len(atr_history)
+        if atr_history
+        else atr_1m
+    )
+    normalized_atr = safe_div(atr_1m, atr_30d_avg, default=1.0)
+    atr_expanding = normalized_atr > 1.20
     adaptive = symbol_data.get("adaptive_volatility_limits") or {}
     adaptive_min = float(adaptive.get("min_atr_pct", C.ATR_1M_MIN_PCT))
     adaptive_max = float(adaptive.get("max_atr_pct", C.ATR_1M_MAX_PCT))
@@ -52,7 +65,12 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     if not (C.PRICE_CHANGE_MIN_PCT <= price_change_1m <= C.PRICE_CHANGE_MAX_PCT):
         return False, f"1m price change out of range: {price_change_1m:.3f}%"
 
-    atr_score = clamp(100.0 - abs(0.5 - atr_1m_pct) * 200.0, 0.0, 100.0)
+    atr_score = clamp(
+        normalized_atr * 55.0 if atr_expanding
+        else normalized_atr * 50.0,
+        0.0,
+        100.0,
+    )
     rvol_score = clamp((rvol / 3.0) * 100.0, 0.0, 100.0)
     volatility_score = atr_score * 0.6 + rvol_score * 0.4
 
@@ -64,5 +82,8 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
         "rvol": rvol,
         "price_change_1m_pct": price_change_1m,
         "volatility_score": volatility_score,
+        "atr_30d_avg": atr_30d_avg,
+        "normalized_atr": normalized_atr,
+        "atr_expanding": atr_expanding,
     })
     return True, float(volatility_score)

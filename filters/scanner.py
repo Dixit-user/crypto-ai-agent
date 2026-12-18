@@ -520,6 +520,25 @@ def scan_universe(snapshots: dict[str, SymbolData], btc_data: SymbolData | None 
     """
     shortlist: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
+    eligible_snapshots = [
+        data for symbol, data in snapshots.items()
+        if data.get("market_type", "FUTURES") == market_type
+    ]
+    volumes = sorted(
+        float(data.get("quote_volume_24h", 0.0) or 0.0)
+        for data in eligible_snapshots
+    )
+    for data in eligible_snapshots:
+        volume = float(data.get("quote_volume_24h", 0.0) or 0.0)
+        rank_below = sum(1 for candidate in volumes if candidate < volume)
+        rank_equal = sum(1 for candidate in volumes if candidate == volume)
+        rank = rank_below + (rank_equal - 1) * 0.5
+        percentile = (
+            1.0 if len(volumes) <= 1
+            else rank / (len(volumes) - 1)
+        )
+        data["volume_percentile"] = float(percentile)
+        data["volume_rank"] = int(rank_below + 1)
     stats = {"total": len(snapshots), "liquidity": 0, "volatility": 0, "derivatives": 0, "structure": 0, "mos": 0}
     reasons: dict[str, Counter[str]] = {
         "liquidity": Counter(), "volatility": Counter(),

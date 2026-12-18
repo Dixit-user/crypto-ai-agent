@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     MAX_SPREAD_PCT: float = 0.05
     MIN_ORDER_BOOK_DEPTH_USDT: float = 25_000.0
     DEPTH_BAND_PCT: float = 0.10
+    LIQUIDITY_PERCENTILE_TOP: float = 0.30
     MAX_DATA_AGE_MS: float = 120_000.0    # reject candles older than 2 minutes
 
     # ---- V3 Phase 2 - Liquidity Tiers ----------------------------------- #

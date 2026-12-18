@@ -4,6 +4,7 @@ from data.data_sync import MarketState
 from engine.risk_manager import calculate_position_size, calculate_required_leverage, check_circuit_breakers
 from filters.liquidity import check_liquidity
 from filters.market_structure import check_market_structure
+from filters.volatility import check_volatility
 from utils.helpers import clamp, pct_change, safe_div
 
 
@@ -50,6 +51,53 @@ def test_liquidity_pass_and_fail():
     ok2, reason = check_liquidity(symbol_bad)
     assert ok2 is False
     assert "Volume" in str(reason)
+
+
+def test_liquidity_uses_percentile_rank_when_universe_rank_is_present():
+    candles = make_candles(60)
+    common = {
+        "quote_volume_24h": 20_000_000.0,
+        "volume_percentile": 0.75,
+        "best_bid": 100.0,
+        "best_ask": 100.01,
+        "bids": [{"price": 100.0, "qty": 1000}] * 5,
+        "asks": [{"price": 100.0, "qty": 1000}] * 5,
+        "last_3_candles": candles[-3:],
+    }
+    ok, score = check_liquidity(common)
+    assert ok is True
+    assert score > 0
+
+    low_volume = dict(common)
+    low_volume["quote_volume_24h"] = 2_000_000.0
+    low_volume["volume_percentile"] = 0.50
+    ok, reason = check_liquidity(low_volume)
+    assert ok is False
+    assert "percentile" in str(reason).lower()
+
+
+def test_volatility_uses_normalized_atr_expansion():
+    candles = make_candles(120)
+    now_ms = int(__import__("time").time() * 1000)
+    for index, candle in enumerate(candles):
+        candle["time"] = now_ms - (len(candles) - index) * 60_000
+    last = candles[-1]
+    last.update({"high": last["close"] + 2.0, "low": last["close"] - 2.0})
+    symbol = {
+        "current_price": last["close"],
+        "price_1m_ago": candles[-2]["close"],
+        "candles_1m": candles,
+        "candles_3m": candles[::3],
+        "adaptive_volatility_limits": {},
+        "bids": [],
+        "asks": [],
+    }
+    ok, score = check_volatility(symbol)
+    assert symbol["normalized_atr"] > 0
+    assert "atr_30d_avg" in symbol
+    assert isinstance(symbol["atr_expanding"], bool)
+    assert ok is True
+    assert score >= 0
 
 
 def test_indicators_basic():

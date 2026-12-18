@@ -305,9 +305,15 @@ class TradingAgent:
             logger.warning(f"REST reconciliation skipped: {exc}")
             return
 
+        ranked_volumes = sorted(volumes.values(), reverse=True)
+        top_volume_cutoff = (
+            ranked_volumes[max(0, int(len(ranked_volumes) * (1.0 - settings.LIQUIDITY_PERCENTILE_TOP)) - 1)]
+            if ranked_volumes
+            else 0.0
+        )
         qualified = [
             symbol for symbol in self.state.snapshots
-            if volumes.get(symbol, 0.0) >= C.MIN_QUOTE_VOLUME_24H
+            if volumes.get(symbol, 0.0) >= top_volume_cutoff
         ]
         # Always keep symbols with a live signal fresh for outcome tracking.
         qualified.extend(

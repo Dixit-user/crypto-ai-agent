@@ -114,6 +114,9 @@ price, and the chart stays in USDT. Change the default with `DISPLAY_CURRENCY` /
 - Derivatives intelligence combines OI, funding dynamics, taker flow, CVD, whale clusters, and crowding.
 - Binance `!forceOrder@arr` events feed live 5m/15m liquidation volume, dominant liquidated side,
   largest event, cascade score, and ATR-distance concentration clusters.
+- Liquidity ranking uses universe percentile rank; the default threshold keeps the top 30% of quote-volume symbols.
+- Volatility scoring uses normalized ATR (`current ATR / 30-day average ATR`); expansion above 1.20 adds bullish momentum evidence.
+- Exact confluence signals require trend alignment, momentum trigger, CVD/OI derivatives confirmation, and confirmed candlestick or support/resistance price action.
 
 Useful flags / env for a quick local run:
 

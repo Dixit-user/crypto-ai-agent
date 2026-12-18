@@ -13,6 +13,7 @@ from typing import Any
 
 from analysis import indicators as ind
 from analysis.order_book import liquidity_consumed, order_book_metrics
+from analysis.signal_generator import generate_confluence_signal
 from config import constants as C
 from data.types import SymbolData
 from utils.helpers import safe_div
@@ -360,6 +361,22 @@ def detect_strategy(
     symbol_data["direction"] = None
     symbol_data["strategy_type"] = None
     symbol_data["strategy_confidence"] = 0.0
+
+    confluence = generate_confluence_signal(
+        symbol_data,
+        pattern=symbol_data.get("confirmed_candle_pattern"),
+    )
+    symbol_data["confluence_signal"] = confluence
+    if confluence["confirmed"]:
+        direction = str(confluence["direction"])
+        symbol_data["direction"] = direction
+        symbol_data["strategy_type"] = "Confluence"
+        symbol_data["strategy_confidence"] = float(confluence["confidence"])
+        metrics = order_book_metrics(symbol_data.get("order_book") or {
+            "bids": symbol_data.get("bids", []), "asks": symbol_data.get("asks", [])
+        })
+        symbol_data.setdefault("bid_ask_imbalance", metrics["imbalance"])
+        return direction, "Confluence", float(confluence["confidence"])
 
     # Determine strategy priority order based on regime
     regime = (market_regime or "neutral").lower()
