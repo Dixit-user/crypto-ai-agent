@@ -30,6 +30,20 @@ def check_market_structure(symbol_data: SymbolData, btc_data: SymbolData | None 
         return False, f"Too close to S/R: {nearest_sr_distance:.2f}%"
 
     structure_score = 100.0 if (vwap_alignment and bullish_trend) or ((not vwap_alignment) and bearish_trend) else 60.0
+    vwap_distance_pct = abs((current_price - vwap) / vwap * 100.0) if vwap > 0 else 0.0
+    if vwap_distance_pct >= 5.0:
+        structure_score -= 40.0
+        symbol_data["overextension"] = "extreme"
+    elif vwap_distance_pct >= 3.0:
+        structure_score -= 25.0
+        symbol_data["overextension"] = "high"
+    elif vwap_distance_pct >= 1.5:
+        structure_score -= 15.0
+        symbol_data["overextension"] = "moderate"
+    else:
+        symbol_data["overextension"] = "none"
+    structure_score = max(0.0, structure_score)
+    symbol_data["vwap_distance_pct"] = vwap_distance_pct
     if not trend_aligned:
         structure_score = min(structure_score, 60.0)
 

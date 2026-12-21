@@ -19,6 +19,33 @@ from data.types import SymbolData
 from utils.helpers import safe_div
 
 
+def _apply_htf_context(symbol_data: SymbolData, direction: str, confidence: float) -> float:
+    """Apply bounded HTF conflict penalty without replacing 1m setup logic."""
+    direction_15m = str(symbol_data.get("htf_15m_direction", "mixed")).lower()
+    direction_1h = str(symbol_data.get("htf_1h_direction", "mixed")).lower()
+    trade_direction = "bullish" if direction == "LONG" else "bearish"
+
+    conflict_count = sum(
+        1 for htf_direction in (direction_15m, direction_1h)
+        if htf_direction != "mixed" and htf_direction != trade_direction
+    )
+    aligned_count = sum(
+        1 for htf_direction in (direction_15m, direction_1h)
+        if htf_direction == trade_direction
+    )
+
+    symbol_data["htf_conflict_count"] = conflict_count
+    symbol_data["htf_aligned_count"] = aligned_count
+    if conflict_count == 2:
+        symbol_data["htf_conflict"] = "strong"
+        return max(0.0, confidence - 0.30)
+    if conflict_count == 1:
+        symbol_data["htf_conflict"] = "moderate"
+        return max(0.0, confidence - 0.15)
+    symbol_data["htf_conflict"] = "none" if aligned_count == 2 else "mixed"
+    return confidence
+
+
 def _candle_wick_ratios(candle: dict[str, Any]) -> tuple[float, float, float]:
     open_, high, low, close = (float(candle[k]) for k in ("open", "high", "low", "close"))
     candle_range = high - low
@@ -369,14 +396,15 @@ def detect_strategy(
     symbol_data["confluence_signal"] = confluence
     if confluence["confirmed"]:
         direction = str(confluence["direction"])
+        confidence = _apply_htf_context(symbol_data, direction, float(confluence["confidence"]))
         symbol_data["direction"] = direction
         symbol_data["strategy_type"] = "Confluence"
-        symbol_data["strategy_confidence"] = float(confluence["confidence"])
+        symbol_data["strategy_confidence"] = confidence
         metrics = order_book_metrics(symbol_data.get("order_book") or {
             "bids": symbol_data.get("bids", []), "asks": symbol_data.get("asks", [])
         })
         symbol_data.setdefault("bid_ask_imbalance", metrics["imbalance"])
-        return direction, "Confluence", float(confluence["confidence"])
+        return direction, "Confluence", confidence
 
     # Determine strategy priority order based on regime
     regime = (market_regime or "neutral").lower()
@@ -400,6 +428,7 @@ def detect_strategy(
             continue
         direction, strategy, confidence = detector(symbol_data)
         if direction:
+            confidence = _apply_htf_context(symbol_data, direction, confidence)
             symbol_data["direction"] = direction
             symbol_data["strategy_type"] = strategy
             symbol_data["strategy_confidence"] = confidence

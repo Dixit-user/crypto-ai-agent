@@ -6,7 +6,7 @@ from typing import Any, Iterable, Sequence
 
 from config import constants as C
 from data.types import Candle, SymbolData
-from utils.helpers import mean, safe_div, stddev, to_datetime
+from utils.helpers import aggregate_candles, mean, safe_div, stddev, to_datetime
 
 
 # --------------------------------------------------------------------------- #
@@ -325,6 +325,22 @@ def calculate_all_indicators(symbol_data: SymbolData) -> SymbolData:
     stoch_k, stoch_d = stochastic(candles_1m)
     adx_value, plus_di, minus_di = adx(candles_1m)
     mtf = multi_timeframe_alignment(symbol_data)
+    candles_15m = symbol_data.get("candles_15m") or aggregate_candles(candles_1m, 15)
+    candles_1h = symbol_data.get("candles_1h") or aggregate_candles(candles_1m, 60)
+    ema_50_15m = ema([float(c["close"]) for c in candles_15m], 50)
+    closes_1h = [float(c["close"]) for c in candles_1h]
+    ema_50_1h = ema(closes_1h, 50)
+    ema_21_1h = ema(closes_1h, 21)
+    htf_1h_direction = (
+        "bullish" if closes_1h and closes_1h[-1] > ema_50_1h and ema_21_1h >= ema_50_1h
+        else "bearish" if closes_1h and closes_1h[-1] < ema_50_1h and ema_21_1h <= ema_50_1h
+        else "mixed"
+    )
+    htf_15m_direction = (
+        "bullish" if candles_15m and float(candles_15m[-1]["close"]) > ema_50_15m
+        else "bearish" if candles_15m and float(candles_15m[-1]["close"]) < ema_50_15m
+        else "mixed"
+    )
     from analysis.market_intelligence import adaptive_volatility_limits, market_regime, volume_profile
     symbol_data["adx"] = adx_value
     symbol_data["atr_1m_pct"] = atr(candles_1m, C.ATR_PERIOD) / current_price * 100.0
@@ -353,6 +369,11 @@ def calculate_all_indicators(symbol_data: SymbolData) -> SymbolData:
         "plus_di": plus_di,
         "minus_di": minus_di,
         "mtf_alignment": mtf,
+        "htf_15m_ema_50": ema_50_15m,
+        "htf_15m_direction": htf_15m_direction,
+        "htf_1h_ema_50": ema_50_1h,
+        "htf_1h_ema_21": ema_21_1h,
+        "htf_1h_direction": htf_1h_direction,
         "volume_profile": profile,
         "market_regime": regime,
         "adaptive_volatility_limits": adaptive,

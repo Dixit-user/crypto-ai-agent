@@ -393,17 +393,29 @@ class TradingAgent:
         audit_rows: list[dict[str, Any]] = []
         if settings.MCP_ENABLED:
             async def enrich_before_scan(symbol: str, data: dict[str, Any]) -> None:
-                try:
-                    result = await self.mcp.call_tool(
-                        "market_data",
-                        {"symbol": symbol, "include": ["sentiment", "whale", "news", "derivatives", "oi", "funding"]},
-                    )
-                    fuse_mcp(data, result)
-                except Exception as exc:
-                    mcp = data.setdefault("mcp", {})
-                    mcp["status"] = "unavailable"
-                    mcp["source_errors"] = [str(exc)]
-                    logger.warning(f"MCP enrichment unavailable for {symbol}: {exc}")
+                combined: dict[str, Any] = {}
+                errors: list[str] = []
+                tool_requests = (
+                    ("derivatives", {"symbol": symbol, "include": ["oi_history", "funding_history"]}),
+                    ("sentiment", {"symbol": symbol, "include": ["binance_square", "social_sentiment"]}),
+                    ("whale", {"symbol": symbol, "include": ["cluster_activity", "taker_activity"]}),
+                )
+                for tool, arguments in tool_requests:
+                    try:
+                        result = await self.mcp.call_tool(tool, arguments)
+                        if isinstance(result, dict):
+                            combined.update(result)
+                    except Exception as exc:
+                        errors.append(f"{tool}: {exc}")
+                quality = combined.get("quality_score")
+                combined["quality_score"] = quality if quality is not None else (
+                    70 if combined and not errors else 0
+                )
+                fuse_mcp(data, combined if combined else None)
+                mcp = data.setdefault("mcp", {})
+                mcp["source_errors"] = errors
+                if errors:
+                    logger.warning(f"MCP partial/unavailable enrichment for {symbol}: {'; '.join(errors)}")
 
             await asyncio.gather(
                 *(enrich_before_scan(symbol, data) for symbol, data in snapshots.items())

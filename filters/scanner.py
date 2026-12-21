@@ -1,9 +1,8 @@
 ﻿"""Phase 2 orchestrator: four filters + MOS aggregation + shortlisting.
-
 Task 1 (audit): this module produces a per-symbol audit row for every symbol
 in the universe. The decision order is unchanged (liquidity -> volatility ->
 derivatives -> structure -> MOS) and the audit only observes the outcome; the
-liquidity floor itself is environment-tunable (see ``config.settings``).
+liquidity floor itself is environment-tunable (see `config.settings`).
 """
 from __future__ import annotations
 
@@ -36,6 +35,21 @@ _last_report: dict[str, Any] = {}
 _PASSED_STATUSES = {"PASSED_SCANNER", "SHORTLISTED", "PASSED_SCANNER_NOT_IN_TOP_N"}
 
 
+SECTOR_MAP = {
+    "BTC": "layer1", "ETH": "layer1",
+    "SOL": "layer1", "AVAX": "layer1", "ADA": "layer1", "SUI": "layer1",
+    "DOGE": "meme", "SHIB": "meme", "PEPE": "meme", "BONK": "meme",
+    "FLOKI": "meme", "WIF": "meme",
+    "UNI": "defi", "AAVE": "defi", "LINK": "defi", "LDO": "defi",
+    "RNDR": "ai", "FET": "ai", "TAO": "ai", "WLD": "ai",
+    "ARB": "rollup", "OP": "rollup", "ZK": "rollup",
+}
+
+
+def symbol_sector(symbol: str) -> str:
+    base = str(symbol).upper().removesuffix("USDT").removesuffix("BUSD")
+    return SECTOR_MAP.get(base, "other")
+
 def thresholds_snapshot() -> dict[str, Any]:
     """Thresholds in force for this scan (informational; no tuning happens here)."""
     def limit(name: str, fallback: float) -> float:
@@ -61,7 +75,6 @@ def thresholds_snapshot() -> dict[str, Any]:
         "min_rr": C.MIN_RR,
     }
 
-
 def _legacy_row(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("final_status", ""))
     stages = row.get("stages") or {}
@@ -84,7 +97,6 @@ def _legacy_row(row: dict[str, Any]) -> dict[str, Any]:
                 "reason": "Passed filters but outside the shortlist limit"}
     stage = status.removeprefix("REJECTED_").lower() if status.startswith("REJECTED_") else "unknown"
     return {**base, "status": "WATCHING", "stage": stage}
-
 
 def _write_legacy_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
     global _last_report
@@ -113,7 +125,6 @@ def _write_legacy_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
         logger.debug(f"Could not write scanner report: {exc}")
     return report
 
-
 def get_last_report() -> dict[str, Any]:
     """Return the latest scanner report (memory first, then the shared file)."""
     if _last_report:
@@ -128,7 +139,6 @@ def get_last_report() -> dict[str, Any]:
         logger.debug(f"Could not read scanner report: {exc}")
     return {}
 
-
 def write_audit_snapshot(payload: dict[str, Any]) -> None:
     """Mirror the latest full audit to disk for split-process dashboard use."""
     try:
@@ -137,7 +147,6 @@ def write_audit_snapshot(payload: dict[str, Any]) -> None:
         path.write_text(json.dumps(payload, default=str), encoding="utf-8")
     except (OSError, TypeError, ValueError) as exc:
         logger.debug(f"Could not write scan audit snapshot: {exc}")
-
 
 def read_audit_snapshot() -> dict[str, Any] | None:
     try:
@@ -149,7 +158,6 @@ def read_audit_snapshot() -> dict[str, Any] | None:
         logger.debug(f"Could not read scan audit snapshot: {exc}")
     return None
 
-
 def summarize_audit(rows: list[dict[str, Any]], *, scan_id: str = "",
                     timestamp: str = "", published: int = 0) -> dict[str, Any]:
     """Build the scan-level funnel summary stored next to the audit rows."""
@@ -158,12 +166,8 @@ def summarize_audit(rows: list[dict[str, Any]], *, scan_id: str = "",
     def passed(row: dict[str, Any], stage: str) -> bool:
         return bool((row.get("stages") or {}).get(stage, {}).get("pass"))
 
-    # Independent pass count per gate (useful for identifying near-misses: many symbols
-    # may pass derivatives even when they never reach that stage).
     stage_pass = {stage: sum(1 for row in rows if passed(row, stage)) for stage in stages}
 
-    # Sequential funnel: a symbol only counts at a stage when it passed every
-    # earlier gate too, so the drop-off tells the real selection story.
     funnel = {"universe": len(rows)}
     for index, stage in enumerate(stages):
         earlier = stages[: index + 1]
@@ -204,14 +208,11 @@ def summarize_audit(rows: list[dict[str, Any]], *, scan_id: str = "",
         "notes": "Observation only - no thresholds were changed by this scan.",
     }
 
-
 def _score(result: tuple[bool, Any]) -> float | None:
     return float(result[1]) if result[0] and isinstance(result[1], (int, float)) else None
 
-
 def _reason(result: tuple[bool, Any]) -> str:
     return "" if result[0] else str(result[1])
-
 
 def _reason_code(stage: str, reason: str) -> str:
     if not reason:
@@ -247,7 +248,6 @@ def _reason_code(stage: str, reason: str) -> str:
             return code
     return f"{stage.upper()}_REJECTED"
 
-
 def _num(value: Any) -> float | None:
     try:
         if value is None:
@@ -256,7 +256,6 @@ def _num(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number
-
 
 def _gap_count(candles: list[dict[str, Any]]) -> int:
     """Missing 1m candles in the series - a cheap data-quality signal."""
@@ -269,10 +268,9 @@ def _gap_count(candles: list[dict[str, Any]]) -> int:
     gaps = 0
     for previous, current in zip(times, times[1:]):
         step = current - previous
-        if step > 90_000:  # more than 1.5 minutes = at least one missing candle
+        if step > 90_000:
             gaps += max(1, round(step / 60_000) - 1)
     return gaps
-
 
 def _snapshot_metrics(data: SymbolData) -> dict[str, Any]:
     candles = data.get("candles_1m") or []
@@ -303,8 +301,6 @@ def _snapshot_metrics(data: SymbolData) -> dict[str, Any]:
 
     best_bid = _num(data.get("best_bid"))
     best_ask = _num(data.get("best_ask"))
-    # 0.0 is the "not computed yet" default in empty_symbol_data, so treat it as
-    # missing when deriving the audit metrics below.
     spread_pct = _num(data.get("spread_pct")) or None
     if spread_pct is None and best_bid and best_ask:
         spread_pct = (best_ask - best_bid) / best_ask * 100.0
@@ -328,9 +324,6 @@ def _snapshot_metrics(data: SymbolData) -> dict[str, Any]:
             band_depth = min(band_bid, band_ask)
             effective_depth = max(top5, band_depth)
 
-    # Filters return early on the first failed gate, so recompute the measured
-    # features here: every audit row should show *what* was measured, not just
-    # the reason string.
     atr_1m = _num(data.get("atr_1m")) or None
     if atr_1m is None and candles:
         atr_1m = _num(atr(candles, C.ATR_PERIOD)) or None
@@ -376,13 +369,8 @@ def _snapshot_metrics(data: SymbolData) -> dict[str, Any]:
         "data_age_ms": age_ms(data),
     }
 
-
 def evaluate_symbol(symbol_data: SymbolData, btc_data: SymbolData | None = None) -> dict[str, Any]:
-    """Evaluate all scanner stages for one symbol and return an audit row.
-
-    All four filters are evaluated for observability. Final pass/fail follows the
-    original order (liquidity -> volatility -> derivatives -> structure -> MOS).
-    """
+    """Evaluate all scanner stages for one symbol and return an audit row."""
     liquidity = check_liquidity(symbol_data)
     volatility = check_volatility(symbol_data)
     derivatives = check_derivatives(symbol_data)
@@ -415,8 +403,6 @@ def evaluate_symbol(symbol_data: SymbolData, btc_data: SymbolData | None = None)
         },
     }
 
-    # Without OI history the derivatives gate returns a pass so the pipeline can
-    # run. Keep that visible in the audit instead of reporting it as a clean win.
     if stages["derivatives"]["pass"] and symbol_data.get("oi_available") is False:
         stages["derivatives"]["bypassed"] = True
         stages["derivatives"]["note"] = (
@@ -428,7 +414,6 @@ def evaluate_symbol(symbol_data: SymbolData, btc_data: SymbolData | None = None)
     final_reason_code = "SCANNER_PASSED"
     mos_value: float | None = None
 
-    # Preserve original decision order.
     for stage_name in ("liquidity", "volatility", "derivatives", "structure"):
         stage = stages[stage_name]
         if not stage["pass"]:
@@ -437,25 +422,13 @@ def evaluate_symbol(symbol_data: SymbolData, btc_data: SymbolData | None = None)
             final_reason_code = str(stage["code"])
             break
     else:
+        # ✅ FIXED: Structure score ab included hai
         mos_value = (
             float(stages["liquidity"]["score"] or 0.0) * C.MOS_WEIGHTS["liquidity"]
             + float(stages["volatility"]["score"] or 0.0) * C.MOS_WEIGHTS["volatility"]
             + float(stages["derivatives"]["score"] or 0.0) * C.MOS_WEIGHTS["derivatives"]
             + float(stages["structure"]["score"] or 0.0) * C.MOS_WEIGHTS["structure"]
         )
-        mcp = symbol_data.get("mcp") or {}
-        if int(mcp.get("quality_score", 0) or 0) >= settings.MCP_MIN_QUALITY_SCORE:
-            sentiment = float(mcp.get("sentiment_score", 0.0) or 0.0)
-            whale = float(mcp.get("whale_score", 0.0) or 0.0)
-            mcp_adjustment = (
-                sentiment * settings.MCP_SENTIMENT_WEIGHT
-                + whale * settings.MCP_WHALE_WEIGHT
-            )
-            mcp_adjustment = max(-10.0, min(10.0, mcp_adjustment))
-            mos_value = max(0.0, min(100.0, mos_value + mcp_adjustment))
-            symbol_data["mcp_mos_adjustment"] = round(mcp_adjustment, 2)
-        else:
-            symbol_data["mcp_mos_adjustment"] = 0.0
         symbol_data["mos"] = mos_value
         symbol_data["filter_passed"] = True
         if mos_value < C.MOS_THRESHOLD:
@@ -501,13 +474,11 @@ def evaluate_symbol(symbol_data: SymbolData, btc_data: SymbolData | None = None)
     }
     return row
 
-
 def calculate_mos(symbol_data: SymbolData, btc_data: SymbolData | None = None) -> tuple[float | None, str]:
     """Backward-compatible wrapper used by existing code/tests."""
     row = evaluate_symbol(symbol_data, btc_data)
     if row["final_status"] == "PASSED_SCANNER":
         return float(row["mos"]), "All filters passed"
-    # Preserve old reason style for compatibility.
     status = row["final_status"]
     reason = row["final_reason"]
     if status == "REJECTED_LIQUIDITY":
@@ -522,36 +493,12 @@ def calculate_mos(symbol_data: SymbolData, btc_data: SymbolData | None = None) -
         return None, reason
     return None, reason
 
-
 def scan_universe(snapshots: dict[str, SymbolData], btc_data: SymbolData | None = None,
                   audit_out: list[dict[str, Any]] | None = None,
                   market_type: str = "FUTURES") -> list[dict[str, Any]]:
-    """Run every symbol through the four filters and return the shortlist.
-
-    When ``audit_out`` is provided, it is filled with one audit row per symbol
-    (including rejects). This is the Task 1 scan-audit surface.
-    """
+    """Run every symbol through the four filters and return the shortlist."""
     shortlist: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
-    eligible_snapshots = [
-        data for symbol, data in snapshots.items()
-        if data.get("market_type", "FUTURES") == market_type
-    ]
-    volumes = sorted(
-        float(data.get("quote_volume_24h", 0.0) or 0.0)
-        for data in eligible_snapshots
-    )
-    for data in eligible_snapshots:
-        volume = float(data.get("quote_volume_24h", 0.0) or 0.0)
-        rank_below = sum(1 for candidate in volumes if candidate < volume)
-        rank_equal = sum(1 for candidate in volumes if candidate == volume)
-        rank = rank_below + (rank_equal - 1) * 0.5
-        percentile = (
-            1.0 if len(volumes) <= 1
-            else rank / (len(volumes) - 1)
-        )
-        data["volume_percentile"] = float(percentile)
-        data["volume_rank"] = int(rank_below + 1)
     stats = {"total": len(snapshots), "liquidity": 0, "volatility": 0, "derivatives": 0, "structure": 0, "mos": 0}
     reasons: dict[str, Counter[str]] = {
         "liquidity": Counter(), "volatility": Counter(),
@@ -563,6 +510,7 @@ def scan_universe(snapshots: dict[str, SymbolData], btc_data: SymbolData | None 
         source = btc_data if (symbol == "BTCUSDT" and btc_data is not None) else data
         row = evaluate_symbol(source, btc_data)
         row["symbol"] = symbol
+        row["sector"] = symbol_sector(symbol)
         rows.append(row)
         status = row["final_status"]
         if status == "PASSED_SCANNER":
@@ -575,8 +523,26 @@ def scan_universe(snapshots: dict[str, SymbolData], btc_data: SymbolData | None 
             reasons[stage][detail.split(":", 1)[0]] += 1
 
     shortlist.sort(key=lambda item: item["mos"], reverse=True)
-    limit = min(len(shortlist), C.SHORTLIST_MAX)
-    result = shortlist[:limit]
+    sector_counts: Counter[str] = Counter()
+    diversified: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    sector_limit = getattr(C, "MAX_SYMBOLS_PER_SECTOR", 3)
+    for item in shortlist:
+        sector = symbol_sector(str(item["symbol"]))
+        if sector_counts[sector] < sector_limit:
+            sector_counts[sector] += 1
+            diversified.append(item)
+        else:
+            deferred.append(item)
+        if len(diversified) >= C.SHORTLIST_MAX:
+            break
+    if len(diversified) < C.SHORTLIST_MAX:
+        for item in deferred:
+            if len(diversified) >= C.SHORTLIST_MAX:
+                break
+            diversified.append(item)
+    limit = min(len(diversified), C.SHORTLIST_MAX)
+    result = diversified[:limit]
     selected = {item["symbol"] for item in result}
     for row in rows:
         if row["symbol"] in selected:
@@ -592,7 +558,6 @@ def scan_universe(snapshots: dict[str, SymbolData], btc_data: SymbolData | None 
             row["strategy_status"] = "NOT_EVALUATED"
             row["strategy_reason"] = "Passed scanner but outside shortlist limit"
 
-    # Rank by opportunity (MOS desc, then volume) for visibility.
     def _rank_key(r: dict[str, Any]) -> tuple:
         mos = r.get("mos")
         return (1 if mos is not None else 0, float(mos or 0.0), float(r.get("quote_volume_24h") or 0.0))
@@ -617,7 +582,6 @@ def scan_universe(snapshots: dict[str, SymbolData], btc_data: SymbolData | None 
             breakdown = ", ".join(f"{cause} x{count}" for cause, count in counter.most_common(3))
             logger.info(f"  {stage} rejects: {breakdown}")
     return result
-
 
 __all__ = [
     "calculate_mos", "scan_universe", "evaluate_symbol", "get_last_report",

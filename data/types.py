@@ -98,6 +98,13 @@ def empty_symbol_data(symbol: str) -> SymbolData:
         "liquidation_dominant_side": "NONE",
         "liquidation_cascade_score": 0.0,
         "liquidation_clusters": [],
+        "htf_15m_ema_50": 0.0,
+        "htf_15m_direction": "mixed",
+        "htf_1h_ema_50": 0.0,
+        "htf_1h_ema_21": 0.0,
+        "htf_1h_direction": "mixed",
+        "vwap_distance_pct": 0.0,
+        "overextension": "none",
         # MCP intelligence metadata
         "mcp": {
             "status": "disabled",

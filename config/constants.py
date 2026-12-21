@@ -77,6 +77,7 @@ MCP_SENTIMENT_MAX_POINTS = 5.0
 MCP_WHALE_MAX_POINTS = 5.0
 SHORTLIST_MIN = 10
 SHORTLIST_MAX = 20
+MAX_SYMBOLS_PER_SECTOR = 3
 
 # --------------------------------------------------------------------------- #
 # Phase 3 - Strategy detection

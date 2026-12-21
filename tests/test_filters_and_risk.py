@@ -9,6 +9,9 @@ from utils.helpers import clamp, pct_change, safe_div
 from mcp.client import MCPCallError, MCPClient
 from mcp.fusion import fuse_mcp
 from filters.derivatives import check_derivatives
+from filters.market_structure import check_market_structure
+from filters.scanner import symbol_sector
+from analysis.strategies import detect_strategy, _apply_htf_context
 
 
 def make_candles(count=120, base=100.0, step=0.05):
@@ -276,3 +279,62 @@ def test_mcp_fusion_preserves_quality_and_oi_source():
     assert mcp["sentiment_score"] == 0.75
     assert symbol["oi"] == 120.0
     assert symbol["oi_source"] == "mcp"
+
+
+def test_market_structure_penalizes_vwap_overextension():
+    symbol = {
+        "current_price": 103.5,
+        "vwap": 100.0,
+        "ema_9": 103.0,
+        "ema_21": 102.0,
+        "nearest_support_resistance_distance_pct": 2.0,
+        "adx": 25.0,
+        "rsi": 60.0,
+        "macd_hist": 1.0,
+    }
+    ok, score = check_market_structure(symbol)
+    assert ok is True
+    assert abs(symbol["vwap_distance_pct"] - 3.5) < 0.001
+    assert symbol["overextension"] == "high"
+    assert float(score) < 100.0
+
+
+def test_htf_conflict_reduces_strategy_confidence():
+    direct = {
+        "htf_15m_direction": "bearish",
+        "htf_1h_direction": "bearish",
+    }
+    direct_confidence = _apply_htf_context(direct, "LONG", 0.85)
+    assert direct_confidence == 0.55
+    assert direct["htf_conflict"] == "strong"
+
+    symbol = {
+        "current_price": 103.0,
+        "vwap": 102.0,
+        "rvol": 2.0,
+        "taker_ratio": 1.5,
+        "cvd_slope": 1.0,
+        "bid_ask_imbalance": 0.5,
+        "nearest_resistance_distance_pct": 2.0,
+        "nearest_support_distance_pct": 2.0,
+        "bids": [{"price": 102.0, "qty": 100}],
+        "asks": [{"price": 102.2, "qty": 50}],
+        "previous_order_book": {
+            "bids": [{"price": 101.0, "qty": 100}],
+            "asks": [{"price": 102.2, "qty": 100}],
+        },
+        "htf_15m_direction": "bearish",
+        "htf_1h_direction": "bearish",
+        "confirmed_candle_pattern": None,
+    }
+    direction, strategy, confidence = detect_strategy(symbol)
+    if direction:
+        assert direction == "LONG"
+        assert confidence <= 0.55
+        assert symbol["htf_conflict"] == "strong"
+
+
+def test_sector_diversification_mapping():
+    assert symbol_sector("DOGEUSDT") == "meme"
+    assert symbol_sector("BTCUSDT") == "layer1"
+    assert symbol_sector("NEWCOINUSDT") == "other"
