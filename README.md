@@ -122,6 +122,17 @@ price, and the chart stays in USDT. Change the default with `DISPLAY_CURRENCY` /
 - High-RVOL momentum mode relaxes ATR and 1m price-change caps; base limits are ATR1m 2%, ATR3m 3%, and 1m move 5%.
 - Historical parameter grids are available through `python scripts/backtester.py --symbol ETHUSDT --days 90`.
 
+For the conservative multi-symbol walk of RVOL and 1m ATR parameters:
+
+```powershell
+python -m backtester --symbols BTCUSDT ETHUSDT SOLUSDT --days 90
+python -m backtester --symbols BTCUSDT ETHUSDT SOLUSDT --days 90 --apply
+```
+
+The report is written to `reports/backtester/results.json` and CSV. `--apply` updates
+`MIN_RVOL` and `ATR_1M_MAX_PCT` only when at least one candidate has 20+ trades,
+win rate above 55%, profit factor above 1.5, and maximum drawdown below 10%.
+
 Useful flags / env for a quick local run:
 
 ```powershell
@@ -350,3 +361,4 @@ main.py       orchestrator + CLI (`--once`, `--no-ws`, `--with-api`)
   retried, to avoid extending the ban.
 - If the dashboard shows **OFFLINE**, the API or WebSocket is down — data still refreshes by polling.
 - Past performance does not guarantee future results. Backtest and forward-test before risking capital.
+*** End Patch
