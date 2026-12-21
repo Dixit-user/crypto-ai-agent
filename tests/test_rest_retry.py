@@ -71,6 +71,23 @@ def test_rest_client_raises_on_client_error(monkeypatch):
     assert client._session.calls == 1
 
 
+def test_rest_client_does_not_send_api_key_headers(monkeypatch):
+    client = BinanceREST()
+    captured = {}
+
+    class Session:
+        closed = False
+
+    def fake_session(**kwargs):
+        captured.update(kwargs)
+        return Session()
+
+    monkeypatch.setattr(rest_module.aiohttp, "ClientSession", fake_session)
+    asyncio.run(client._session_obj())
+
+    assert "headers" not in captured
+
+
 def test_open_interest_history_works_without_api_key(monkeypatch):
     client = BinanceREST()
     monkeypatch.setattr(client.config, "BINANCE_API_KEY", "", raising=False)

@@ -168,6 +168,11 @@ References: [USDⓈ-M Open Interest Statistics](https://developers.binance.com/d
 [Funding Rate History](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Funding-Rate-History),
 and [Binance Python Connectors](https://github.com/binance/binance-connector-python).
 
+This repository also provides its own **read-only MCP server** (not an official Binance-hosted
+server) through `.vscode/mcp.json`. Reload VS Code after opening the workspace to expose tools for
+24h ticker, klines, OI history, funding history and order book. The server exposes no order,
+withdrawal, transfer or account tools and makes public REST requests without sending API-key headers.
+
 ---
 
 ## Docker Compose (full stack)

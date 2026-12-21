@@ -101,10 +101,7 @@ class BinanceREST:
 
     async def _session_obj(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            headers = {}
-            if self.config.BINANCE_API_KEY:
-                headers["X-MBX-APIKEY"] = self.config.BINANCE_API_KEY
-            self._session = aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=15))
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
         return self._session
 
     async def close(self) -> None:
