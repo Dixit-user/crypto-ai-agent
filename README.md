@@ -112,6 +112,9 @@ price, and the chart stays in USDT. Change the default with `DISPLAY_CURRENCY` /
 - Market regime classification identifies trending/ranging/transitional markets and volatility regimes.
 - ATR thresholds adapt to each symbol's historical percentile distribution.
 - Derivatives intelligence combines OI, funding dynamics, taker flow, CVD, whale clusters, and crowding.
+- Historical OI and funding history are fetched through public USDⓈ-M Futures market-data endpoints;
+  these do not require putting a trading secret into an MCP process. OI history is limited to the
+  recent 30-day window provided by Binance.
 - Binance `!forceOrder@arr` events feed live 5m/15m liquidation volume, dominant liquidated side,
   largest event, cascade score, and ATR-distance concentration clusters.
 - Liquidity ranking uses universe percentile rank; the default threshold keeps the top 30% of quote-volume symbols.
@@ -155,6 +158,15 @@ python -m scripts.fallback_smoke
 
 If Redis or PostgreSQL are missing the agent keeps running with in-memory fallbacks; the header shows
 `mem` for that dependency.
+
+Binance Developer Center documents REST and WebSocket market-data APIs and official SDKs, not a
+generic Binance-hosted MCP URL. This project therefore uses Binance REST for OI/funding data and
+its existing aggregate-trade stream for local whale detection. Binance Square sentiment is not
+enabled without a documented/approved endpoint or provider.
+
+References: [USDⓈ-M Open Interest Statistics](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics),
+[Funding Rate History](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Funding-Rate-History),
+and [Binance Python Connectors](https://github.com/binance/binance-connector-python).
 
 ---
 

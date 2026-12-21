@@ -348,9 +348,21 @@ class TradingAgent:
                 try:
                     candles = await self.rest.klines(symbol, "1m", limit=10) if stale_kline else None
                     book = await self.rest.depth(symbol)
+                    snapshot = self.state.snapshots.get(symbol, {})
+                    oi_updated_at = int(snapshot.get("oi_history_updated_at_ms", 0) or 0)
+                    oi_is_stale = (
+                        not snapshot.get("oi_15m_ago")
+                        or time.time() * 1000 - oi_updated_at > 15 * 60 * 1000
+                    )
+                    oi_history = (
+                        await self.rest.open_interest_hist(symbol)
+                        if oi_is_stale else []
+                    )
                 except (RuntimeError, ValueError, aiohttp.ClientError) as exc:
                     logger.debug(f"REST reconciliation failed for {symbol}: {exc}")
                     return
+            if oi_history:
+                self.state.apply_oi_history(symbol, oi_history, int(time.time() * 1000))
             if candles:
                 self.state.merge_rest_candles(
                     symbol, candles, volumes.get(symbol), fundings.get(symbol)

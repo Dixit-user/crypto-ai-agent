@@ -436,6 +436,20 @@ class MarketState:
         snapshot["oi_15m_ago"] = history[0]
         snapshot["oi_change_pct"] = pct_change(history[-1], history[0])
 
+    def apply_oi_history(self, symbol: str, values: list[float], updated_at_ms: int) -> None:
+        snapshot = self.snapshots.get(symbol)
+        if snapshot is None or len(values) < 2:
+            return
+        previous, current = float(values[-2]), float(values[-1])
+        snapshot.update({
+            "oi": current,
+            "oi_15m_ago": previous,
+            "oi_change_pct": pct_change(current, previous),
+            "oi_available": current > 0 and previous > 0,
+            "oi_source": "binance_rest",
+            "oi_history_updated_at_ms": int(updated_at_ms),
+        })
+
     def apply_news(self, symbol: str, verdict: dict[str, Any]) -> None:
         if snapshot := self.snapshots.get(symbol):
             snapshot["negative_news_detected"] = bool(verdict.get("negative_news_detected"))

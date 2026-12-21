@@ -225,10 +225,13 @@ class BinanceREST:
             logger.debug(f"Funding rates unavailable: {exc}")
             return {}
 
-    async def open_interest_hist(self, symbol: str, period: str = "15m", limit: int = 3) -> list[float]:
-        """Requires API key on some accounts; returns [] when unavailable."""
-        if not self.config.BINANCE_API_KEY:
-            return []
+    async def open_interest_hist(self, symbol: str, period: str = "15m", limit: int = 2) -> list[float]:
+        """Return public USDⓈ-M OI value history (available for the last 30 days)."""
+        allowed_periods = {"5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"}
+        if period not in allowed_periods:
+            raise ValueError(f"Unsupported open-interest period: {period}")
+        if not 1 <= limit <= 500:
+            raise ValueError("Open-interest history limit must be between 1 and 500")
         try:
             payload = await self._get("/futures/data/openInterestHist", {
                 "symbol": symbol, "period": period, "limit": limit,
@@ -236,6 +239,25 @@ class BinanceREST:
             return [float(row["sumOpenInterestValue"]) for row in payload]
         except (RuntimeError, ValueError, TypeError, KeyError) as exc:
             logger.debug(f"OI history unavailable for {symbol}: {exc}")
+            return []
+
+    async def funding_rate_history(self, symbol: str, limit: int = 3) -> list[dict[str, float]]:
+        """Return public USDⓈ-M funding-rate history."""
+        if not 1 <= limit <= 1000:
+            raise ValueError("Funding history limit must be between 1 and 1000")
+        try:
+            payload = await self._get("/fapi/v1/fundingRate", {
+                "symbol": symbol, "limit": limit,
+            })
+            return [
+                {
+                    "funding_time": float(row["fundingTime"]),
+                    "funding_rate": float(row["fundingRate"]),
+                }
+                for row in payload
+            ]
+        except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+            logger.debug(f"Funding history unavailable for {symbol}: {exc}")
             return []
 
     async def build_symbol_state(self, symbol: str, quote_volume: float = 0.0,
@@ -267,7 +289,10 @@ class BinanceREST:
         oi_history = oi_history or await self.open_interest_hist(symbol)
         if oi_history:
             data["oi"] = oi_history[-1]
-            data["oi_15m_ago"] = oi_history[0]
+            data["oi_15m_ago"] = oi_history[-2] if len(oi_history) > 1 else 0.0
+            data["oi_source"] = "binance_rest"
+            data["oi_history_updated_at_ms"] = int(time.time() * 1000)
+        data["funding_history"] = await self.funding_rate_history(symbol)
         ind.calculate_all_indicators(data)
         return data
 

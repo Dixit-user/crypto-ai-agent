@@ -2,6 +2,7 @@ import asyncio
 
 import data.binance_rest as rest_module
 from data.binance_rest import BinanceREST
+from data.data_sync import MarketState
 
 
 class FakeResponse:
@@ -68,3 +69,50 @@ def test_rest_client_raises_on_client_error(monkeypatch):
     else:  # pragma: no cover
         raise AssertionError("expected RuntimeError")
     assert client._session.calls == 1
+
+
+def test_open_interest_history_works_without_api_key(monkeypatch):
+    client = BinanceREST()
+    monkeypatch.setattr(client.config, "BINANCE_API_KEY", "", raising=False)
+    requests = []
+
+    async def fake_get(path, params=None, weight=1):
+        requests.append((path, params, weight))
+        return [
+            {"sumOpenInterestValue": "1000"},
+            {"sumOpenInterestValue": "1050"},
+        ]
+
+    monkeypatch.setattr(client, "_get", fake_get)
+    history = asyncio.run(client.open_interest_hist("ETHUSDT"))
+
+    assert history == [1000.0, 1050.0]
+    assert requests[0][0] == "/futures/data/openInterestHist"
+    assert requests[0][1] == {"symbol": "ETHUSDT", "period": "15m", "limit": 2}
+
+
+def test_market_state_applies_two_point_oi_history():
+    state = MarketState()
+    state.seed_symbol("ETHUSDT", {"symbol": "ETHUSDT"})
+    state.apply_oi_history("ETHUSDT", [1000.0, 1050.0], 123456)
+    snapshot = state.snapshot("ETHUSDT")
+
+    assert snapshot["oi"] == 1050.0
+    assert snapshot["oi_15m_ago"] == 1000.0
+    assert snapshot["oi_change_pct"] == 5.0
+    assert snapshot["oi_source"] == "binance_rest"
+    assert snapshot["oi_history_updated_at_ms"] == 123456
+
+
+def test_funding_history_is_normalized(monkeypatch):
+    client = BinanceREST()
+
+    async def fake_get(path, params=None, weight=1):
+        assert path == "/fapi/v1/fundingRate"
+        assert params == {"symbol": "BTCUSDT", "limit": 3}
+        return [{"fundingTime": 1234, "fundingRate": "0.0001"}]
+
+    monkeypatch.setattr(client, "_get", fake_get)
+    history = asyncio.run(client.funding_rate_history("BTCUSDT"))
+
+    assert history == [{"funding_time": 1234.0, "funding_rate": 0.0001}]
