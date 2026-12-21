@@ -26,8 +26,11 @@ def check_derivatives(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]
     oi_15m_ago = float(symbol_data.get("oi_15m_ago", oi))
     oi_available = oi > 0 and oi_15m_ago > 0
     oi_change_pct = pct_change(oi, oi_15m_ago) if oi_available else 0.0
+    symbol_data["oi_data_gap_fallback"] = not oi_available
+
     symbol_data["oi_available"] = oi_available
     symbol_data["oi_change_pct"] = oi_change_pct
+
     if not oi_available:
         if settings.REQUIRE_OI_DATA:
             return False, "OI data unavailable (set BINANCE_API_KEY or disable REQUIRE_OI_DATA)"

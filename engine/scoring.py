@@ -62,6 +62,22 @@ def calculate_tqs(symbol_data: SymbolData, trade_params: dict[str, Any], directi
     momentum_score = min(momentum_score, 20.0)  # Cap at 20 points
 
     total = trend_score + book_score + rr_score + news_score + momentum_score
+    mcp = symbol_data.get("mcp") or {}
+    quality = int(mcp.get("quality_score", 0) or 0)
+    if quality >= C.MCP_MIN_QUALITY_SCORE:
+        sentiment = float(mcp.get("sentiment_score", 0.0) or 0.0)
+        whale = float(mcp.get("whale_score", 0.0) or 0.0)
+        direction_factor = 1.0 if direction == "LONG" else -1.0
+        aligned_sentiment = max(-1.0, min(1.0, sentiment * direction_factor))
+        aligned_whale = max(-1.0, min(1.0, whale * direction_factor))
+        mcp_points = (
+            aligned_sentiment * C.MCP_SENTIMENT_MAX_POINTS
+            + aligned_whale * C.MCP_WHALE_MAX_POINTS
+        )
+        total = max(0, min(100, int(total + mcp_points)))
+        symbol_data["mcp_tqs_adjustment"] = round(mcp_points, 2)
+    else:
+        symbol_data["mcp_tqs_adjustment"] = 0.0
     symbol_data["tqs_score"] = int(total)
     return int(total)
 

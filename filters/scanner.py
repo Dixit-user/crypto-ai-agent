@@ -443,6 +443,19 @@ def evaluate_symbol(symbol_data: SymbolData, btc_data: SymbolData | None = None)
             + float(stages["derivatives"]["score"] or 0.0) * C.MOS_WEIGHTS["derivatives"]
             + float(stages["structure"]["score"] or 0.0) * C.MOS_WEIGHTS["structure"]
         )
+        mcp = symbol_data.get("mcp") or {}
+        if int(mcp.get("quality_score", 0) or 0) >= settings.MCP_MIN_QUALITY_SCORE:
+            sentiment = float(mcp.get("sentiment_score", 0.0) or 0.0)
+            whale = float(mcp.get("whale_score", 0.0) or 0.0)
+            mcp_adjustment = (
+                sentiment * settings.MCP_SENTIMENT_WEIGHT
+                + whale * settings.MCP_WHALE_WEIGHT
+            )
+            mcp_adjustment = max(-10.0, min(10.0, mcp_adjustment))
+            mos_value = max(0.0, min(100.0, mos_value + mcp_adjustment))
+            symbol_data["mcp_mos_adjustment"] = round(mcp_adjustment, 2)
+        else:
+            symbol_data["mcp_mos_adjustment"] = 0.0
         symbol_data["mos"] = mos_value
         symbol_data["filter_passed"] = True
         if mos_value < C.MOS_THRESHOLD:

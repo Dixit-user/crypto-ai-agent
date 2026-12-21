@@ -6,6 +6,9 @@ from filters.liquidity import check_liquidity
 from filters.market_structure import check_market_structure
 from filters.volatility import check_volatility
 from utils.helpers import clamp, pct_change, safe_div
+from mcp.client import MCPCallError, MCPClient
+from mcp.fusion import fuse_mcp
+from filters.derivatives import check_derivatives
 
 
 def make_candles(count=120, base=100.0, step=0.05):
@@ -225,3 +228,51 @@ def test_circuit_breakers():
     )
     assert paused is True
     assert "loss limit" in reason.lower()
+
+
+def test_derivatives_does_not_invent_missing_oi_momentum():
+    symbol = {
+        "oi": 600_000.0,
+        "oi_15m_ago": 0.0,
+        "funding_rate": 0.0,
+        "taker_buy_volume_5m": 100.0,
+        "taker_sell_volume_5m": 100.0,
+        "cvd": 0.0,
+        "cvd_5m_ago": 0.0,
+    }
+    ok, _score = check_derivatives(symbol)
+    assert ok is True
+    assert symbol["oi_available"] is False
+    assert symbol["oi_change_pct"] == 0.0
+    assert symbol["oi_data_gap_fallback"] is True
+
+
+def test_mcp_fusion_rejects_unknown_write_tool():
+    client = MCPClient(
+        "http://localhost:9999",
+        enabled=True,
+        allowed_tools={"market_data"},
+    )
+    try:
+        import asyncio
+        asyncio.run(client.call_tool("withdraw", {"symbol": "BTCUSDT"}))
+    except MCPCallError as exc:
+        assert "blocked" in str(exc).lower()
+    else:
+        raise AssertionError("write tool should be blocked")
+
+
+def test_mcp_fusion_preserves_quality_and_oi_source():
+    symbol = {"mcp": {}, "oi": 100.0, "oi_15m_ago": 90.0}
+    mcp = fuse_mcp(symbol, {
+        "quality_score": 92,
+        "sentiment_score": 0.75,
+        "whale_score": -0.25,
+        "oi": 120.0,
+        "oi_15m_ago": 100.0,
+    })
+    assert mcp["status"] == "available"
+    assert mcp["quality_score"] == 92
+    assert mcp["sentiment_score"] == 0.75
+    assert symbol["oi"] == 120.0
+    assert symbol["oi_source"] == "mcp"

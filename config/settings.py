@@ -48,6 +48,19 @@ class Settings(BaseSettings):
     REST_WEIGHT_LIMIT: int = 1800   # client-side request weight per minute (Binance cap: 2400)
     SCAN_AUDIT_KEEP: int = 120      # recent scans kept for the "why not selected?" audit
 
+    # ---- MCP intelligence layer (read-only) ------------------------------ #
+    MCP_ENABLED: bool = False
+    MCP_URL: str = ""
+    MCP_TRANSPORT: str = "http"
+    MCP_TIMEOUT_SECONDS: float = 2.0
+    MCP_MAX_RETRIES: int = 2
+    MCP_HEALTH_INTERVAL_SECONDS: int = 30
+    MCP_MIN_QUALITY_SCORE: int = 60
+    MCP_SENTIMENT_WEIGHT: float = 0.0
+    MCP_WHALE_WEIGHT: float = 0.0
+    MCP_ALLOWED_TOOLS: str = "market_data,derivatives,news,sentiment,whale"
+    MCP_BLOCKED_TOOLS: str = "trade,order,withdraw,transfer,cancel,leverage,margin"
+
     # ---- Scanner liquidity floor ----------------------------------------- #
     # The blueprint's $100M/$100k numbers only match ~20 Binance contracts, so
     # the default here is a realistic retail floor. Raise them for strict mode.

@@ -42,6 +42,8 @@ from engine.backtest_engine import run_backtest
 from engine.risk_manager import check_circuit_breakers, evaluate_risk
 from engine.scoring import calculate_tqs, rank_setups
 from filters.scanner import scan_universe, summarize_audit, write_audit_snapshot
+from mcp.client import MCPClient
+from mcp.fusion import fuse_mcp
 from output.alerts import AlertManager
 from output.dashboard import format_signal_json
 from utils.helpers import iso_utc, now_utc, to_datetime
@@ -86,6 +88,24 @@ class TradingAgent:
         self.weekly_drawdown_pct: float = 0.0
         self.market_regime: str = "neutral"  # bull / bear / sideways / high_vol / low_vol
         self._last_regime_check: float = 0.0
+        allowed_tools = {
+            tool.strip()
+            for tool in settings.MCP_ALLOWED_TOOLS.split(",")
+            if tool.strip()
+        }
+        blocked_tools = {
+            tool.strip()
+            for tool in settings.MCP_BLOCKED_TOOLS.split(",")
+            if tool.strip()
+        }
+        self.mcp = MCPClient(
+            settings.MCP_URL,
+            timeout_seconds=settings.MCP_TIMEOUT_SECONDS,
+            max_retries=settings.MCP_MAX_RETRIES,
+            allowed_tools=allowed_tools,
+            blocked_tools=blocked_tools,
+            enabled=settings.MCP_ENABLED,
+        )
 
     # ------------------------------------------------------------------ #
     # Phase 1 - ingestion & state
@@ -371,6 +391,23 @@ class TradingAgent:
         # Task 1: one audit row per symbol, including rejects. Selection logic is
         # unchanged; the rows only record why each symbol advanced or stopped.
         audit_rows: list[dict[str, Any]] = []
+        if settings.MCP_ENABLED:
+            async def enrich_before_scan(symbol: str, data: dict[str, Any]) -> None:
+                try:
+                    result = await self.mcp.call_tool(
+                        "market_data",
+                        {"symbol": symbol, "include": ["sentiment", "whale", "news", "derivatives", "oi", "funding"]},
+                    )
+                    fuse_mcp(data, result)
+                except Exception as exc:
+                    mcp = data.setdefault("mcp", {})
+                    mcp["status"] = "unavailable"
+                    mcp["source_errors"] = [str(exc)]
+                    logger.warning(f"MCP enrichment unavailable for {symbol}: {exc}")
+
+            await asyncio.gather(
+                *(enrich_before_scan(symbol, data) for symbol, data in snapshots.items())
+            )
         shortlist = scan_universe(snapshots, self.state.btc_data(), audit_out=audit_rows)
         audit_by_symbol = {row["symbol"]: row for row in audit_rows}
 
