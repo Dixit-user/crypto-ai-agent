@@ -22,6 +22,7 @@ export default function App() {
   const [backtestError, setBacktestError] = useState(null);
   const [selectedBacktestSymbol, setSelectedBacktestSymbol] = useState("");
   const socketRef = useRef(null);
+  const [backendConnected, setBackendConnected] = useState(null);
 
   const loadAll = useCallback(async () => {
     const [ovRes, hRes, credentialsRes, opportunitiesRes, fxRes] = await Promise.allSettled([
@@ -32,7 +33,12 @@ export default function App() {
       api.getFx(),
     ]);
     if (ovRes.status === "fulfilled") setOverview(ovRes.value);
-    if (hRes.status === "fulfilled") setHealth(hRes.value);
+    if (hRes.status === "fulfilled") {
+      setHealth(hRes.value);
+      setBackendConnected(true);
+    } else {
+      setBackendConnected(false);
+    }
     if (credentialsRes.status === "fulfilled") setBinanceCredentials(credentialsRes.value);
     if (opportunitiesRes.status === "fulfilled") {
       setOpportunities(opportunitiesRes.value.opportunities ?? []);
@@ -49,15 +55,24 @@ export default function App() {
   useEffect(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     let closed = false;
+    let retryDelay = 1000;
+    let retryTimer = null;
     const connect = () => {
       if (closed) return;
       const socket = new WebSocket(`${proto}//${window.location.host}/ws/signals`);
       socketRef.current = socket;
-      socket.onopen = () => setLive(true);
+      socket.onopen = () => {
+        setLive(true);
+        retryDelay = 1000;
+      };
       socket.onclose = () => {
         setLive(false);
-        if (!closed) window.setTimeout(connect, 4000);
+        if (!closed) {
+          retryTimer = window.setTimeout(connect, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 30000);
+        }
       };
+      socket.onerror = () => socket.close();
       socket.onmessage = (event) => {
         try {
           const signal = JSON.parse(event.data);
@@ -72,6 +87,7 @@ export default function App() {
     connect();
     return () => {
       closed = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
       socketRef.current?.close();
     };
   }, [loadAll]);
@@ -102,6 +118,11 @@ export default function App() {
 
   return (
     <div className="app">
+      {backendConnected === false && (
+        <div className="banner banner-danger" role="alert">
+          Backend unavailable. Start the API on port 8000, then refresh this dashboard.
+        </div>
+      )}
       <Header
         overview={overview}
         health={health}

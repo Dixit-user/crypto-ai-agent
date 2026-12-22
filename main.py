@@ -341,7 +341,8 @@ class TradingAgent:
             if signal.get("symbol") and signal.get("status") == "ACTIVE"
         )
         qualified = list(dict.fromkeys(qualified))
-        gate = asyncio.Semaphore(settings.REST_CONCURRENCY)
+        qualified = qualified[:20]
+        gate = asyncio.Semaphore(min(4, int(settings.REST_CONCURRENCY)))
 
         async def refresh_one(symbol: str) -> None:
             async with gate:
@@ -377,7 +378,13 @@ class TradingAgent:
                 snapshot["funding_rate"] = float(fundings.get(symbol, snapshot.get("funding_rate", 0.0)))
             await self.cache.set_snapshot(symbol, self.state.snapshots[symbol])
 
-        await asyncio.gather(*(refresh_one(symbol) for symbol in qualified))
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*(refresh_one(symbol) for symbol in qualified)),
+                timeout=30.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("REST reconciliation timed out after 30s; partial refresh will be used")
         self._last_rest_refresh = time.monotonic()
         logger.info(
             f"REST reconciliation: {len(qualified)} symbols "
@@ -760,7 +767,10 @@ class TradingAgent:
     async def scan_loop(self) -> None:
         while self.status == "RUNNING":
             try:
-                await self.scan_once()
+                await asyncio.wait_for(self.scan_once(), timeout=180.0)
+            except asyncio.TimeoutError:
+                logger.error("Scan timed out after 180s - skipping this cycle")
+                await crud.log_system("orchestrator", "WARN", "Scan timeout")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - keep the 24/7 loop alive

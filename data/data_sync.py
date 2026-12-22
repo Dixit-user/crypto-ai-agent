@@ -111,7 +111,7 @@ class MarketState:
             return
 
         # Reject stale candles using server time
-        if is_stale(candle["time"], now_ms=now_ms):
+        if is_stale(candle["time"], now_ms=now_ms, interval=interval):
             logger.warning(f"{symbol} {interval}: rejected stale candle (age > {settings.MAX_DATA_AGE_MS / 1000:.0f}s)")
             return
 

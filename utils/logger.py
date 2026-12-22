@@ -20,10 +20,12 @@ Path(settings.LOG_FILE).parent.mkdir(parents=True, exist_ok=True)
 logger.add(
     settings.LOG_FILE,
     level=settings.LOG_LEVEL,
-    rotation="50 MB",
+    rotation="100 MB",
     retention="14 days",
     compression="zip",
-    enqueue=True,
+    enqueue=False,
+    diagnose=False,
+    delay=True,
 )
 
 __all__ = ["logger"]

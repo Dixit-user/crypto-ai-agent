@@ -1,10 +1,15 @@
 const BASE = import.meta.env.VITE_API_BASE || "";
 
 async function request(path, options = {}) {
-  const response = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  let response;
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+  } catch (error) {
+    throw new Error(`Backend unavailable (port 8000): ${error.message}`);
+  }
   if (!response.ok) {
     const detail = await response.text();
     throw new Error(`${response.status}: ${detail.slice(0, 160)}`);

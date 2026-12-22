@@ -70,7 +70,9 @@ class NewsGuard:
     # ------------------------------------------------------------------ #
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=5, connect=3)
+            )
         return self._session
 
     async def close(self) -> None:
@@ -85,7 +87,7 @@ class NewsGuard:
                     logger.warning(f"cryptocurrency.cv {path} returned {response.status}")
                     return None
                 return await response.json()
-        except (aiohttp.ClientError, ValueError, TypeError, asyncio.TimeoutError) as exc:
+        except (aiohttp.ClientError, OSError, ValueError, TypeError, asyncio.TimeoutError) as exc:
             logger.warning(f"cryptocurrency.cv {path} check failed: {exc}")
             return None
 

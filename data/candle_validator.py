@@ -1,7 +1,7 @@
 """V3 Phase 1 - Candle data validation.
 
-Validates Binance Futures candle data for OHLC correctness, duplicates,
-timestamp gaps, and stale data. Never silently replaces missing values.
+Validates Binance Futures candle data for OHLC correctness, timestamp ordering,
+and stale data. Never silently replaces missing values.
 """
 from __future__ import annotations
 
@@ -62,8 +62,11 @@ def validate_price_volume(candle: dict[str, Any]) -> None:
         )
 
 
-def validate_timestamp(candle: dict[str, Any], previous_time_ms: int | None = None) -> int:
-    """Validate candle timestamp and detect gaps.
+def validate_timestamp(
+    candle: dict[str, Any],
+    previous_time_ms: int | None = None,
+) -> int:
+    """Validate candle timestamp and reject out-of-order data.
 
     Returns the candle's timestamp in ms.
     """
@@ -73,11 +76,6 @@ def validate_timestamp(candle: dict[str, Any], previous_time_ms: int | None = No
 
     if previous_time_ms is not None:
         gap_ms = time_ms - previous_time_ms
-        expected_ms = 60_000  # 1 minute candles
-        if gap_ms > C.CANDLE_MAX_GAP_MINUTES * 60_000:
-            raise CandleValidationError(
-                f"candle gap {gap_ms / 1000:.0f}s exceeds max {C.CANDLE_MAX_GAP_MINUTES}m"
-            )
         if gap_ms < 0:
             raise CandleValidationError(
                 f"out-of-order candle: new={time_ms} prev={previous_time_ms}"
@@ -89,6 +87,7 @@ def validate_timestamp(candle: dict[str, Any], previous_time_ms: int | None = No
 def validate_candle(
     candle: dict[str, Any],
     previous_time_ms: int | None = None,
+    interval: str = "1m",
 ) -> dict[str, Any]:
     """Run all validations on a single candle.
 
@@ -130,7 +129,12 @@ def validate_candle_batch(
     return valid, rejections
 
 
-def is_stale(candle_time_ms: int, max_age_ms: int | None = None, now_ms: int | None = None) -> bool:
+def is_stale(
+    candle_time_ms: int,
+    max_age_ms: int | None = None,
+    now_ms: int | None = None,
+    interval: str = "1m",
+) -> bool:
     """Return True if the candle is older than max_age_ms.
 
     If ``now_ms`` is provided, uses Binance server time; otherwise falls back
@@ -142,6 +146,11 @@ def is_stale(candle_time_ms: int, max_age_ms: int | None = None, now_ms: int | N
 
     if now_ms is None:
         now_ms = int(_time.time() * 1000)
+    interval_minutes = {
+        "1m": 1, "3m": 3, "5m": 5, "15m": 15,
+        "1h": 60, "4h": 240,
+    }.get(interval, 1)
+    max_age_ms = max(int(max_age_ms), interval_minutes * 60_000 * 2)
     return (now_ms - candle_time_ms) > max_age_ms
 
 

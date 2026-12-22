@@ -32,12 +32,20 @@ class BinanceWebSocketManager:
         self.on_ticker_arr = on_ticker_arr
         self.on_force_order = on_force_order
         self.config = config
-        self.base_url = ("wss://testnet.binancefuture.com" if config.BINANCE_TESTNET
+        self.base_url = ("wss://stream.binancefuture.com" if config.BINANCE_TESTNET
                          else "wss://fstream.binance.com")
         self.running = False
         self._tasks: list[asyncio.Task[Any]] = []
         self._connection_errors = 0
         self._max_errors = 50
+        self.hosts = (
+            (self.base_url,)
+            if config.BINANCE_TESTNET
+            else (
+                "wss://fstream.binance.com",
+                "wss://stream.binancefuture.com",
+            )
+        )
 
     async def on_ticker_arr(self, stream: str, data: Any, interval: str) -> None:
         """Handle market-wide ticker array (!ticker@arr)."""
@@ -79,15 +87,23 @@ class BinanceWebSocketManager:
 
     async def _connection_loop(self, symbols: list[str]) -> None:
         bars = self._stream_names(symbols)
-        url = f"{self.base_url}/stream?streams={'/'.join(bars)}"
         backoff = 1
         max_backoff = 60
+        host_index = 0
 
         while self.running:
+            host = self.hosts[host_index]
+            url = f"{host}/stream?streams={'/'.join(bars)}"
             try:
-                async with websockets.connect(url, ping_interval=20, max_size=2**22,
-                                              ping_timeout=20, close_timeout=10) as socket:
-                    logger.info(f"WebSocket connected ({len(bars)} streams)")
+                async with websockets.connect(
+                    url,
+                    ping_interval=20,
+                    ping_timeout=60,
+                    close_timeout=10,
+                    open_timeout=30,
+                    max_size=2**22,
+                ) as socket:
+                    logger.info(f"WebSocket connected via {host} ({len(bars)} streams)")
                     backoff = 1
                     self._connection_errors = 0
                     await self._consume(socket)
@@ -96,6 +112,7 @@ class BinanceWebSocketManager:
             except Exception as exc:
                 self._connection_errors += 1
                 logger.warning(f"WebSocket disconnected ({exc}); reconnecting in {backoff}s")
+                host_index = (host_index + 1) % len(self.hosts)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, max_backoff)
 

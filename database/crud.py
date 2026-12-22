@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable
@@ -21,7 +22,13 @@ from database.models import (
 from utils.helpers import to_datetime
 from utils.logger import logger
 
-engine = create_async_engine(settings.DATABASE_URL, echo=settings.DB_ECHO, pool_pre_ping=True)
+engine = create_async_engine(
+    settings.DATABASE_URL,
+    echo=settings.DB_ECHO,
+    pool_pre_ping=True,
+    pool_timeout=3,
+    connect_args={"timeout": 3, "command_timeout": 3},
+)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 # Fail-silent fallback: a stopped/unreachable PostgreSQL surfaces either as a
@@ -447,13 +454,15 @@ def _audit_model_to_dict(model: Any, include_rows: bool = True) -> dict[str, Any
 
 async def list_scan_audits(limit: int = 10, include_rows: bool = False) -> list[dict[str, Any]]:
     try:
-        async with SessionLocal() as session:
-            result = await session.execute(
-                select(ScanAudit).order_by(ScanAudit.timestamp.desc()).limit(limit)
-            )
-            return [_audit_model_to_dict(row, include_rows=include_rows)
-                    for row in result.scalars().all()]
-    except _DB_ERRORS as exc:
+        async def _read() -> list[dict[str, Any]]:
+            async with SessionLocal() as session:
+                result = await session.execute(
+                    select(ScanAudit).order_by(ScanAudit.timestamp.desc()).limit(limit)
+                )
+                return [_audit_model_to_dict(row, include_rows=include_rows)
+                        for row in result.scalars().all()]
+        return await asyncio.wait_for(_read(), timeout=3.0)
+    except (*_DB_ERRORS, asyncio.TimeoutError) as exc:
         logger.warning(f"Could not read scan audits (memory fallback): {exc}")
         entries = []
         for item in _MEMORY_SCAN_AUDITS[:limit]:
