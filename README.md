@@ -1,13 +1,16 @@
 # Crypto Scalping AI Agent (v2.0)
 
-Semi-autonomous, **manual-execution** crypto scalping agent for Binance USDT-M perpetual futures.
+Semi-autonomous crypto scalping agent for Binance USDT-M perpetual futures.
 It ingests 1m/3m data, filters 300+ contracts, detects Micro-Momentum and Liquidity-Sweep setups,
 prices risk (SL/TP, R:R, position size, leverage), scores every candidate, and publishes a ranked
 Top 3–5 list to a web dashboard, REST API, WebSocket stream and Telegram/Discord/email alerts.
-The scanner, signals and backtests are futures-only.
+The scanner, signals, backtester and optional execution engine are futures-only.
 
-> **The agent never places orders and never touches your API trading permissions.**
-> API keys are optional and only used for read-only derivatives history. You execute manually.
+> **Execution is disabled by default.** By default the agent places no orders and API keys are
+> optional/read-only. Live or testnet order execution is isolated in `engine/execution.py` and
+> requires explicit opt-in (`EXECUTION_ENABLED=true`, plus live confirmations and API-key hygiene
+> confirmation). See [docs/LIVE_EXECUTION.md](docs/LIVE_EXECUTION.md) and
+> [docs/VPS_DEPLOYMENT.md](docs/VPS_DEPLOYMENT.md).
 
 ---
 
@@ -15,7 +18,7 @@ The scanner, signals and backtests are futures-only.
 
 | Phase | What it does |
 | --- | --- |
-| 1 · Data | Binance USDⓈ-M Futures SDK for REST market data + existing multiplexed WebSockets: 1m/3m klines, aggTrades (CVD, taker buy/sell), `depth20@100ms`, mark price / funding. A REST reconciliation pass keeps candles, order books and funding fresh when a stream is unavailable. Snapshots mirrored to Redis, candles to TimescaleDB/PostgreSQL. The SDK is used for read-only market data; this bot still never places orders. |
+| 1 · Data | Binance USDⓈ-M Futures SDK for REST market data + existing multiplexed WebSockets: 1m/3m klines, aggTrades (CVD, taker buy/sell), `depth20@100ms`, mark price / funding. A REST reconciliation pass keeps candles, order books and funding fresh when a stream is unavailable. Snapshots mirrored to Redis, candles to TimescaleDB/PostgreSQL. By default the SDK is used for read-only market data only. |
 | 2 · Filters | Liquidity → Volatility → Derivatives → Market structure. Survivors get a **MOS** score; only MOS ≥ 70 reach the strategy engine. |
 | 3 · Analysis | EMA 9/21, VWAP (daily reset) + z-score, RSI, ATR 1m/3m, RVOL, MACD, Bollinger, support/resistance, order-book imbalance, liquidity voids. |
 | 4 · Guard | CryptoPanic/Twitter/Reddit headlines + macro calendar blackout. Negative news hard-caps probability; blackout suppresses new signals. |
@@ -100,7 +103,7 @@ See `frontend/README.md` for details.
 
 The header has a **₹ INR / $ USDT** toggle. INR is the default display currency: levels, position
 sizes and chart prices are converted with a reference USD/INR rate (live hourly refresh, configurable
-fallback). Orders are still placed in **USDT** — the raw USDT entry zone is shown under each rupee
+fallback). Order prices and sizes are still denominated in **USDT** — the raw USDT entry zone is shown under each rupee
 price. Change the default with `DISPLAY_CURRENCY` / `USD_INR_RATE`.
 
 ## Phase 1 advanced scanner features
@@ -128,7 +131,9 @@ price. Change the default with `DISPLAY_CURRENCY` / `USD_INR_RATE`.
 - Trade plans use 1.5x ATR15m stop losses, nearest 15m structure targets, and reject setups below 1:2 risk/reward.
 - Position sizing defaults to 1% account risk and supports 1-2% configured risk.
 - High-RVOL momentum mode relaxes ATR and 1m price-change caps; base limits are ATR1m 2%, ATR3m 3%, and 1m move 5%.
-- Historical parameter grids are available through `python scripts/backtester.py --symbol ETHUSDT --days 90`.
+- Historical parameter grids and walk-forward validation are available through
+  `python -m backtester --symbols ETHUSDT --days 90` (or the compatibility wrapper
+  `python scripts/backtester.py --symbol ETHUSDT --days 90`).
 
 For the conservative multi-symbol walk of RVOL and 1m ATR parameters:
 
@@ -137,9 +142,12 @@ python -m backtester --symbols BTCUSDT ETHUSDT SOLUSDT --days 90
 python -m backtester --symbols BTCUSDT ETHUSDT SOLUSDT --days 90 --apply
 ```
 
-The report is written to `reports/backtester/results.json` and CSV. `--apply` updates
-`MIN_RVOL` and `ATR_1M_MAX_PCT` only when at least one candidate has 20+ trades,
-win rate above 55%, profit factor above 1.5, and maximum drawdown below 10%.
+The report is written to `reports/backtester/results.json` and CSV. Results deduct realistic
+round-trip fees (0.05% per side default), entry/exit slippage (0.025% per side default) and 8-hour
+funding (0.01% default), then evaluate out-of-sample and trending/sideways regimes. `--apply`
+updates `MIN_RVOL` and `ATR_1M_MAX_PCT` only when a candidate has 20+ trades, profit factor
+above 1.3, maximum drawdown below 15%, plus passing out-of-sample and regime checks. Use the
+backtester gate **before** enabling any live execution.
 
 Useful flags / env for a quick local run:
 
@@ -226,6 +234,8 @@ All JSON endpoints are under `/api`; interactive docs at `http://localhost:8000/
 | GET | `/api/signals/history?hours=24` | Historical signals |
 | GET | `/api/signals/performance?days=7` | Win rate, profit factor, PnL, counts |
 | GET | `/api/signals/calibration?days=7` | Weekly calibration report + advisory threshold overrides |
+| POST / GET | `/api/signals/backtest` | Backtest with realistic costs + OOS/regime validation |
+| GET / POST | `/api/signals/kill-switch` | Protection status / emergency kill switch (flattens and locks 24h when execution is active) |
 | GET | `/api/signals/{signal_id}` | Single signal |
 | PATCH | `/api/signals/{signal_id}/status` | Update status/outcome |
 | GET | `/api/journal` | Trade journal (auto-journaled signals + your manual fills) |
@@ -251,7 +261,13 @@ Everything is environment-driven (`.env`, see `.env.example`). Key settings:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | empty | Optional; add credentials to local `.env`, not `.env.example`. Public market data does not require them |
+| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | empty | Optional for public data; required for testnet/live execution. Live keys: futures-only, withdrawals off, VPS static IP whitelisted |
+| `EXECUTION_ENABLED` / `EXECUTION_DRY_RUN` | `false` / `true` | Opt-in isolated execution engine; dry-run validates and logs orders without sending them |
+| `EXECUTION_TESTNET` / `BINANCE_TESTNET` | `true` / `false` | Non-dry-run execution defaults to testnet; when enabled these must agree. Live requires `EXECUTION_LIVE_CONFIRM=I_UNDERSTAND_LIVE_RISK` and `EXECUTION_API_KEY_HYGIENE_CONFIRMED=true` |
+| `EXECUTION_AUTO_ENTRY` | `false` | Submit published signals to the execution engine automatically (opt-in) |
+| `EXECUTION_MAX_OPEN_POSITIONS` / `EXECUTION_MAX_MARGIN_PER_TRADE_PCT` / `EXECUTION_MAX_DAILY_LOSS_PCT` | `2` / `10` / `2.5` | Hard-coded caps: 3 positions, 20% margin, 3% daily loss. Breach flattens, cancels orders and locks for 24h |
+| `EXECUTION_RECONCILE_SECONDS` | `45` | REST reconciliation against `positionRisk`/`openOrders`; allowed range 30–60s |
+| `BACKTEST_FEE_PER_SIDE_PCT` / `BACKTEST_SLIPPAGE_PCT` / `BACKTEST_FUNDING_RATE_8H_PCT` | `0.05` / `0.025` / `0.01` | Realistic cost model; `BACKTEST_OOS_SPLIT=0.70` sets in/out-of-sample split |
 | `MAX_SYMBOLS` | `0` | `0` = all tradable USDT-M contracts; small values speed up tests |
 | `SCAN_INTERVAL_SECONDS` | `60` | Scan loop aligns to the next 1m candle close |
 | `REST_CONCURRENCY` | `12` | Parallel REST requests during seeding |
@@ -366,12 +382,13 @@ config/       settings, thresholds, macro calendar
 data/         Binance REST/WS clients, state synchroniser, Redis mirror, type contract
 filters/      liquidity, volatility, derivatives, market structure, scanner (MOS)
 analysis/     indicators, order book, strategies A/B, news + macro guard
-engine/       prediction (EPR/SL/TP/probability), risk manager, TQS scoring
+engine/       prediction, risk, scoring, paper execution, backtest engine, isolated execution
 database/     SQLAlchemy models, async CRUD, Alembic migrations
 api/          FastAPI app, routes, schemas, runtime bridge, WS broadcast
-output/       signal formatter, alert channels (Telegram/Discord/email), summaries
+output/       signal formatter, alert channels (Telegram/Discord/email), operational alerts
 frontend/     vanilla HTML/CSS/JS dashboard (dependency-free canvas candlesticks)
 scripts/      offline pipeline smoke test, WS/liquidity diagnostics, REST fallback check
+docs/         VPS deployment, API-key hygiene and live-rollout runbook
 tests/        pytest suite
 main.py       orchestrator + CLI (`--once`, `--no-ws`, `--with-api`)
 ```
@@ -380,7 +397,18 @@ main.py       orchestrator + CLI (`--once`, `--no-ws`, `--with-api`)
 
 ## Operational notes & limitations
 
-- **Manual execution only.** No order endpoints, no withdrawal permissions, no keys required.
+- **Execution is opt-in and off by default.** No withdrawals or transfers are supported; without
+  `EXECUTION_ENABLED=true` the agent only scans, publishes signals and tracks outcomes. The
+  dashboard/API still has no withdraw endpoint. See `docs/LIVE_EXECUTION.md` for the full safety model.
+- **If you enable execution**, use a dedicated Binance Futures API key: futures trading enabled,
+  withdrawals disabled, IP restricted to the VPS static IP. Never use a key with withdrawal or
+  universal-transfer permission. Start on Binance Futures Testnet for at least 2 weeks before
+  micro-capital live testing.
+- Isolated live execution submits a maker-first `LIMIT`/`GTX` entry (cancel on timeout), then
+  immediately places `STOP_MARKET closePosition=True` and `TAKE_PROFIT_MARKET reduceOnly=True`
+  T1/T2 orders using exchange `stepSize`/`tickSize`. Fills come from the User Data Stream; REST
+  reconciliation syncs manual closes/changes every 30–60s. Quantity/price precision and unique
+  `newClientOrderId` values prevent `-1111` precision errors and duplicate orders on retry.
 - Scalping is high risk. Never risk more than 0.5–1 % of the account per trade; the 10× cap is a
   ceiling, not a target.
 - Public Binance endpoints are used for market data. Without API keys, open-interest history may be

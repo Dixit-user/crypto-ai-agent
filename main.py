@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import json
 import time
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -39,6 +40,7 @@ from engine.opportunity_tracker import load_state, lock_ideas, save_state
 from engine.paper_execution import PaperExecutionEngine
 from engine.performance_analyzer import analyze_trades
 from engine.backtest_engine import run_backtest
+from engine.execution import ExecutionEngine
 from engine.risk_manager import check_circuit_breakers, evaluate_risk
 from engine.scoring import calculate_tqs, rank_setups
 from filters.scanner import scan_universe, summarize_audit, write_audit_snapshot
@@ -56,11 +58,13 @@ class TradingAgent:
     def __init__(self, no_ws: bool = False) -> None:
         self.state = MarketState()
         self.cache = RedisCache()
-        self.rest = BinanceREST()
+        self.alerts = AlertManager()
+        self.rest = BinanceREST(alerts=self.alerts)
         self.universe_discovery = UniverseDiscovery(self.rest)
         self.news = NewsGuard()
-        self.alerts = AlertManager()
         self.ws: BinanceWebSocketManager | None = None
+        self.execution: ExecutionEngine | None = None
+        self._execution_ready = False
         self.no_ws = no_ws
         self.status = "INITIALIZING"
         self.started_at = time.time()
@@ -88,6 +92,17 @@ class TradingAgent:
         self.weekly_drawdown_pct: float = 0.0
         self.market_regime: str = "neutral"  # bull / bear / sideways / high_vol / low_vol
         self._last_regime_check: float = 0.0
+        # ---- Isolated live execution (disabled by default) -----------------
+        if settings.EXECUTION_ENABLED:
+            recorder = (
+                crud.record_execution_event
+                if settings.EXECUTION_EVENT_PERSISTENCE else None
+            )
+            self.execution = ExecutionEngine(
+                config=settings,
+                alerts=self.alerts,
+                event_recorder=recorder,
+            )
         allowed_tools = {
             tool.strip()
             for tool in settings.MCP_ALLOWED_TOOLS.split(",")
@@ -182,8 +197,20 @@ class TradingAgent:
                 on_mark_price=self._on_mark_price,
                 on_ticker_arr=self._on_ticker_arr,
                 on_force_order=self._on_force_order,
+                alerts=self.alerts,
             )
             await self.ws.start()
+        if self.execution is not None:
+            try:
+                await self.execution.start()
+                self._execution_ready = True
+                if self.execution.guard.kill_switch:
+                    self.kill_switch_enabled = True
+            except Exception as exc:  # noqa: BLE001 - fail closed, keep scanner alive
+                logger.error(f"Execution engine failed to start (entries disabled): {exc}")
+                await self.alerts.notify_telegram_text(
+                    f"EXECUTION STARTUP FAILED - entries disabled\nReason: {exc}"
+                )
         self.status = "RUNNING"
         logger.info("Agent initialised - scanner is live")
 
@@ -626,6 +653,17 @@ class TradingAgent:
             await api_main.broadcast_signal(formatted)
             await self.cache.publish_signal(formatted)
             await self.alerts.notify_signal(formatted)
+            if (self._execution_ready and self.execution is not None
+                    and settings.EXECUTION_AUTO_ENTRY):
+                try:
+                    execution_result = await self.execution.execute_signal(signal)
+                    logger.info(
+                        f"Auto-entry {signal.get('symbol')} {signal.get('direction')}: "
+                        f"{execution_result.get('status')} "
+                        f"({execution_result.get('reason', execution_result.get('intent_id', ''))})"
+                    )
+                except Exception as exc:  # noqa: BLE001 - execution must not break scans
+                    logger.error(f"Auto-entry failed for {signal.get('symbol')}: {exc}")
         for row in audit_rows:
             if row.get("final_status") == "CANDIDATE":
                 row.update(final_status="CANDIDATE_NOT_PUBLISHED",
@@ -732,6 +770,12 @@ class TradingAgent:
         """Return a block reason if any protection limit is breached, else None."""
         if self.kill_switch_enabled:
             return "Kill switch is enabled"
+        if self._execution_ready and self.execution is not None:
+            guard = self.execution.guard
+            if guard.kill_switch:
+                return "Execution kill switch is enabled"
+            if guard.is_locked():
+                return f"Execution safety lock active: {guard.lock_reason}"
         if self.consecutive_losses >= settings.MAX_CONSECUTIVE_LOSSES:
             return (f"Consecutive loss limit reached ({self.consecutive_losses} "
                     f">= {settings.MAX_CONSECUTIVE_LOSSES})")
@@ -934,29 +978,61 @@ class TradingAgent:
             logger.warning(f"Failed to fetch klines for {symbol}: {exc}")
             return {"error": f"Failed to fetch candles: {exc}"}
 
-        if len(candles) < 50:
+        if len(candles) < 300:
             return {
                 "symbol": symbol,
                 "market_type": "futures",
-                "error": f"Insufficient candle data: {len(candles)} candles (need 50+)"
+                "error": f"Insufficient candle data: {len(candles)} candles (need 300+)"
             }
 
-        # Run backtest
+        from backtester.grid import run_walk_forward
+
+        cost_kwargs = {
+            "fee_per_side_pct": settings.BACKTEST_FEE_PER_SIDE_PCT,
+            "slippage_pct": settings.BACKTEST_SLIPPAGE_PCT,
+            "funding_rate_8h_pct": settings.BACKTEST_FUNDING_RATE_8H_PCT,
+            "risk_per_trade_pct": settings.RISK_PER_TRADE_PCT,
+            "starting_balance": self.account_data.get(
+                "total_balance", settings.ACCOUNT_BALANCE_USDT
+            ),
+            "max_leverage": settings.MAX_LEVERAGE,
+        }
+
+        # Run backtest with realistic cost model (fees + slippage + funding).
         result = run_backtest(
             symbol=symbol,
             candles_1m=candles,
-            strategy_func=None,  # Will use default momentum strategy
             account_balance_usdt=self.account_data.get("total_balance", settings.ACCOUNT_BALANCE_USDT),
             risk_per_trade_pct=settings.RISK_PER_TRADE_PCT,
             max_leverage=settings.MAX_LEVERAGE,
-            taker_fee_pct=0.001,
-            slippage_pct=0.0005,
-            funding_rate=0.0001,
-            min_rr=C.MIN_RR,
-            min_tqs=settings.TQS_THRESHOLD,
+            taker_fee_pct=settings.BACKTEST_FEE_PER_SIDE_PCT / 100.0,
+            slippage_pct=settings.BACKTEST_SLIPPAGE_PCT / 100.0,
+            funding_rate=settings.BACKTEST_FUNDING_RATE_8H_PCT / 100.0,
         )
-
-        return result
+        payload = asdict(result)
+        # Out-of-sample + regime gates prevent in-sample overfitting.
+        try:
+            walk = run_walk_forward(
+                candles,
+                split_ratio=settings.BACKTEST_OOS_SPLIT,
+                **cost_kwargs,
+            )
+            payload["validation"] = {
+                "qualified": walk["qualified"],
+                "reasons": walk["reasons"],
+                "in_sample": walk["in_sample"],
+                "out_of_sample": walk["out_of_sample"],
+                "regimes": walk["regimes"],
+                "oos_split": settings.BACKTEST_OOS_SPLIT,
+                "cost_model": {
+                    "fee_per_side_pct": settings.BACKTEST_FEE_PER_SIDE_PCT,
+                    "slippage_pct": settings.BACKTEST_SLIPPAGE_PCT,
+                    "funding_rate_8h_pct": settings.BACKTEST_FUNDING_RATE_8H_PCT,
+                },
+            }
+        except Exception as exc:  # noqa: BLE001 - validation failure must not hide results
+            payload["validation"] = {"qualified": False, "reasons": [str(exc)]}
+        return payload
 
     # ------------------------------------------------------------------ #
     # V3 Phase 1 - Trailing Stop & Break-Even Evaluation Helpers
@@ -1115,6 +1191,13 @@ class TradingAgent:
     # ------------------------------------------------------------------ #
     def get_kill_switch_status(self) -> dict[str, Any]:
         """Return current kill switch state and protection metrics."""
+        execution_status: dict[str, Any] = {"enabled": False}
+        if self.execution is not None:
+            execution_status = self.execution.status()
+            guard = self.execution.guard
+            if guard.kill_switch:
+                self.kill_switch_enabled = True
+        block_reason = self._check_protection_limits() or ""
         return {
             "kill_switch_enabled": self.kill_switch_enabled,
             "consecutive_losses": self.consecutive_losses,
@@ -1124,16 +1207,37 @@ class TradingAgent:
             "weekly_drawdown_pct": self.weekly_drawdown_pct,
             "max_weekly_drawdown_pct": settings.MAX_WEEKLY_DRAWDOWN_PCT,
             "market_regime": self.market_regime,
-            "protection_blocked": bool(self._check_protection_limits()),
-            "block_reason": self._check_protection_limits() or "",
+            "protection_blocked": bool(block_reason),
+            "block_reason": block_reason,
+            "execution": execution_status,
         }
 
-    def set_kill_switch(self, enabled: bool) -> dict[str, Any]:
-        """Enable or disable the kill switch at runtime."""
+    async def set_kill_switch(self, enabled: bool) -> dict[str, Any]:
+        """Enable or disable the kill switch at runtime.
+
+        When live/testnet execution is active, enabling the kill switch cancels
+        every open order, flattens positions and activates the persistent 24h
+        safety lock.  Disabling it clears only the switch flag; the 24h lock
+        remains in force until it expires (or an operator clears it directly).
+        """
         self.kill_switch_enabled = bool(enabled)
+        execution_result: dict[str, Any] | None = None
+        if self.execution is not None and self.execution.enabled:
+            if enabled:
+                execution_result = await self.execution.trigger_kill_switch(
+                    "Manual kill switch via API"
+                )
+            else:
+                self.execution.clear_kill_switch()
+                execution_result = {
+                    "status": "CLEARED_FLAG_ONLY",
+                    "locked": self.execution.guard.is_locked(),
+                    "locked_until": self.execution.guard.locked_until_iso(),
+                }
         return {
             "kill_switch_enabled": self.kill_switch_enabled,
             "message": f"Kill switch {'enabled' if enabled else 'disabled'}",
+            "execution": execution_result,
         }
 
     async def shutdown(self) -> None:
@@ -1142,6 +1246,11 @@ class TradingAgent:
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self.execution is not None:
+            try:
+                await self.execution.stop()
+            except Exception as exc:  # noqa: BLE001 - shutdown must continue
+                logger.warning(f"Execution shutdown failed: {exc}")
         if self.ws:
             await self.ws.stop()
         await asyncio.gather(self.rest.close(), self.news.close(), self.alerts.close(), self.cache.close())

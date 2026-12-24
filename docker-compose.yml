@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: crypto_scalping
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     ports:
       - "5432:5432"
     volumes:
@@ -14,7 +14,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    restart: unless-stopped
+    restart: always
 
   redis:
     image: redis:7-alpine
@@ -28,7 +28,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    restart: unless-stopped
+    restart: always
 
   api:
     build: .
@@ -38,7 +38,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/crypto_scalping
+      DATABASE_URL: "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/crypto_scalping"
       REDIS_URL: redis://redis:6379/0
     depends_on:
       postgres:
@@ -47,7 +47,7 @@ services:
         condition: service_healthy
     volumes:
       - ./logs:/app/logs
-    restart: unless-stopped
+    restart: always
 
   agent:
     build: .
@@ -55,7 +55,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/crypto_scalping
+      DATABASE_URL: "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/crypto_scalping"
       REDIS_URL: redis://redis:6379/0
     depends_on:
       postgres:
@@ -66,7 +66,8 @@ services:
         condition: service_started
     volumes:
       - ./logs:/app/logs
-    restart: unless-stopped
+      - ./reports:/app/reports
+    restart: always
 
 volumes:
   pg_data:

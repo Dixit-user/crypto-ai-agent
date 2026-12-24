@@ -120,7 +120,7 @@ async def kill_switch_status() -> dict[str, Any]:
 async def kill_switch_toggle(update: KillSwitchUpdate) -> dict[str, Any]:
     """Enable or disable the kill switch at runtime."""
     rt = _runtime()
-    return rt.set_kill_switch(update.enabled)
+    return await rt.set_kill_switch(update.enabled)
 
 
 @router.get("/{signal_id}", response_model=SignalResponse)

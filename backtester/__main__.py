@@ -10,8 +10,9 @@ from pathlib import Path
 
 from backtester.apply import apply_candidate
 from backtester.binance import fetch_klines
-from backtester.grid import run_grid
+from backtester.grid import run_grid, run_walk_forward
 from backtester.validate import qualify
+from config.settings import settings
 
 
 def main() -> None:
@@ -25,6 +26,12 @@ def main() -> None:
     if args.days < 30 or args.days > 90:
         raise SystemExit("--days must be between 30 and 90")
 
+    cost_kwargs = {
+        "fee_per_side_pct": settings.BACKTEST_FEE_PER_SIDE_PCT,
+        "slippage_pct": settings.BACKTEST_SLIPPAGE_PCT,
+        "funding_rate_8h_pct": settings.BACKTEST_FUNDING_RATE_8H_PCT,
+        "risk_per_trade_pct": settings.RISK_PER_TRADE_PCT,
+    }
     symbol_results: list[dict] = []
     qualified_candidates: list[dict] = []
 
@@ -37,13 +44,21 @@ def main() -> None:
                 "error": "Not enough 1-minute candles",
             })
             continue
-        results = run_grid(candles)
-        best = results[0]
+        results = run_grid(candles, **cost_kwargs)
+        walk = run_walk_forward(
+            candles,
+            split_ratio=settings.BACKTEST_OOS_SPLIT,
+            **cost_kwargs,
+        )
+        best = walk["candidate"]
         qualified, reasons = qualify(best)
         row = {
             "symbol": symbol,
             "candles": len(candles),
             "best": best,
+            "in_sample": walk["in_sample"],
+            "out_of_sample": walk["out_of_sample"],
+            "regimes": walk["regimes"],
             "qualified": qualified,
             "reasons": reasons,
             "results": results,
@@ -55,6 +70,8 @@ def main() -> None:
     output = {
         "generated_at": int(time.time()),
         "days": args.days,
+        "cost_model": cost_kwargs,
+        "oos_split": settings.BACKTEST_OOS_SPLIT,
         "symbols": symbol_results,
         "qualified_candidates": qualified_candidates,
     }
@@ -67,9 +84,10 @@ def main() -> None:
     fieldnames = [
         "symbol", "min_rvol", "atr_1m_max_pct", "atr_stop_multiplier",
         "total_trades", "win_rate_pct", "profit_factor", "max_drawdown_pct",
+        "total_fees_usdt", "total_slippage_usdt", "total_funding_usdt",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in symbol_results:
             if "best" in row:

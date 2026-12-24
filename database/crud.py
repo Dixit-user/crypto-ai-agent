@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from config.settings import settings
 from database.models import (
-    Base, Candle1m, DerivativesMetric, ScanAudit, Signal, SymbolMetadata, SystemLog,
-    TradeJournal,
+    Base, Candle1m, DerivativesMetric, ExecutionEvent, ScanAudit, Signal, SymbolMetadata,
+    SystemLog, TradeJournal,
 )
 from utils.helpers import to_datetime
 from utils.logger import logger
@@ -38,6 +38,7 @@ _DB_ERRORS = (SQLAlchemyError, OSError)
 _MEMORY_SIGNALS: list[dict[str, Any]] = []
 _MEMORY_JOURNAL: list[dict[str, Any]] = []
 _MEMORY_SCAN_AUDITS: list[dict[str, Any]] = []
+_MEMORY_EXECUTION_EVENTS: list[dict[str, Any]] = []
 
 
 def _utc_iso(moment: datetime) -> str:
@@ -491,6 +492,57 @@ async def get_scan_audit(scan_id: str) -> dict[str, Any] | None:
         return None
 
 
+async def record_execution_event(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist an execution lifecycle event; falls back to bounded memory."""
+    moment = datetime.now(timezone.utc)
+    entry = {
+        "id": str(uuid.uuid4()),
+        "timestamp": _utc_iso(moment),
+        "event_type": str(event_type)[:40],
+        "symbol": str(payload.get("symbol", "") or "")[:20] or None,
+        "intent_id": str(payload.get("intent_id", "") or "")[:64] or None,
+        "payload": payload,
+    }
+    try:
+        async with SessionLocal() as session:
+            session.add(ExecutionEvent(
+                timestamp=moment.replace(tzinfo=None),
+                event_type=entry["event_type"],
+                symbol=entry["symbol"],
+                intent_id=entry["intent_id"],
+                payload_json=json.dumps(payload, default=str),
+            ))
+            await session.commit()
+    except (*_DB_ERRORS, TypeError, ValueError) as exc:
+        logger.debug(f"Execution event persisted in memory only: {exc}")
+    _MEMORY_EXECUTION_EVENTS.insert(0, entry)
+    del _MEMORY_EXECUTION_EVENTS[500:]
+    return entry
+
+
+async def list_execution_events(limit: int = 100) -> list[dict[str, Any]]:
+    try:
+        async with SessionLocal() as session:
+            result = await session.execute(
+                select(ExecutionEvent).order_by(ExecutionEvent.timestamp.desc()).limit(limit)
+            )
+            rows: list[dict[str, Any]] = []
+            for row in result.scalars().all():
+                payload = json.loads(row.payload_json or "{}")
+                rows.append({
+                    "id": str(row.id),
+                    "timestamp": _utc_iso(row.timestamp),
+                    "event_type": row.event_type,
+                    "symbol": row.symbol,
+                    "intent_id": row.intent_id,
+                    "payload": payload,
+                })
+            return rows
+    except (*_DB_ERRORS, ValueError) as exc:
+        logger.debug(f"Execution events read from memory fallback: {exc}")
+        return _MEMORY_EXECUTION_EVENTS[:limit]
+
+
 async def log_system(module: str, level: str, message: str) -> None:
     try:
         async with SessionLocal() as session:
@@ -552,5 +604,6 @@ __all__ = [
     "insert_derivatives", "create_signal", "list_active_signals", "list_signal_history",
     "get_signal", "update_signal_status", "create_journal_entry", "close_journal_for_signal",
     "list_journal", "update_journal_entry", "log_system", "list_system_logs",
+    "record_execution_event", "list_execution_events",
     "performance_metrics",
 ]

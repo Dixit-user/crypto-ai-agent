@@ -39,8 +39,9 @@ def _normalize_sdk_value(value: Any) -> Any:
 
 
 class BinanceREST:
-    def __init__(self, config: Any = settings) -> None:
+    def __init__(self, config: Any = settings, alerts: Any | None = None) -> None:
         self.config = config
+        self._alerts = alerts
         base_url = str(getattr(config, "BINANCE_FUTURES_REST", settings.BINANCE_FUTURES_REST)).rstrip("/")
         if getattr(config, "BINANCE_TESTNET", False) and base_url == C.BINANCE_FUTURES_REST:
             base_url = C.BINANCE_FUTURES_TESTNET_REST
@@ -84,7 +85,18 @@ class BinanceREST:
                        request_weight: int = 1, **kwargs: Any) -> Any:
         await self._acquire_weight(request_weight)
         async with self._semaphore:
-            return await asyncio.to_thread(self._invoke_sdk, method_name, args, kwargs)
+            try:
+                return await asyncio.to_thread(self._invoke_sdk, method_name, args, kwargs)
+            except RateLimitBanError as exc:
+                status = int(getattr(exc, "status_code", 418) or 418)
+                retry_after = getattr(exc, "retry_after", None)
+                logger.error(f"Binance rate limit {status} on {method_name}")
+                if self._alerts is not None:
+                    try:
+                        await self._alerts.notify_rate_limit(status, method_name, retry_after)
+                    except Exception as alert_exc:  # noqa: BLE001 - never mask ban
+                        logger.warning(f"Rate-limit alert failed: {alert_exc}")
+                raise
 
     async def sync_server_time(self) -> None:
         """Sync local clock with Binance server time.
@@ -329,39 +341,6 @@ class BinanceREST:
             data["oi_source"] = "binance_rest"
             data["oi_history_updated_at_ms"] = int(time.time() * 1000)
         data["funding_history"] = await self.funding_rate_history(symbol)
-        ind.calculate_all_indicators(data)
-        return data
-
-    async def build_symbol_state(self, symbol: str, quote_volume: float = 0.0,
-                                 funding_rate: float | None = None,
-                                 oi_history: list[float] | None = None) -> SymbolData:
-        """Seed a symbol with historical 1m candles and derived candles."""
-        candles_1m = await self.klines(symbol, "1m", settings.HISTORICAL_KLINES)
-        if len(candles_1m) < C.ATR_PERIOD + 1:
-            raise ValueError(f"{symbol}: not enough historical candles")
-        data: SymbolData = {
-            "symbol": symbol,
-            "market_type": "FUTURES",
-            "candles_1m": candles_1m,
-            "candles_3m": aggregate_candles(candles_1m, 3),
-            "candles_5m": aggregate_candles(candles_1m, 5),
-            "candles_15m": aggregate_candles(candles_1m, 15),
-            "candles_1h": aggregate_candles(candles_1m, 60),
-            "candles_4h": aggregate_candles(candles_1m, 240),
-            "quote_volume_24h": quote_volume,
-            "funding_rate": funding_rate if funding_rate is not None else await self.funding_rate(symbol),
-            "order_book": await self.depth(symbol),
-        }
-        book = data["order_book"]
-        if book.get("bids") and book.get("asks"):
-            data["bids"] = book["bids"]
-            data["asks"] = book["asks"]
-            data["best_bid"] = max(float(level["price"]) for level in book["bids"])
-            data["best_ask"] = min(float(level["price"]) for level in book["asks"])
-        oi_history = oi_history or await self.open_interest_hist(symbol)
-        if oi_history:
-            data["oi"] = oi_history[-1]
-            data["oi_15m_ago"] = oi_history[0]
         ind.calculate_all_indicators(data)
         return data
 

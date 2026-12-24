@@ -130,6 +130,23 @@ class ScanAudit(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now())
 
 
+class ExecutionEvent(Base):
+    """Audit trail for live/dry-run execution lifecycle events."""
+
+    __tablename__ = "execution_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+        server_default=func.gen_random_uuid(),
+    )
+    timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    symbol: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    intent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now())
+
+
 Index("idx_signals_timestamp", Signal.timestamp.desc())
 Index("idx_signals_symbol", Signal.symbol)
 Index("idx_signals_status", Signal.status)
@@ -138,6 +155,7 @@ Index("idx_logs_module", SystemLog.module)
 
 
 Index("idx_scan_audits_timestamp", ScanAudit.timestamp.desc())
+Index("idx_execution_events_timestamp", ExecutionEvent.timestamp.desc())
 
 
-__all__ = ["Base", "SymbolMetadata", "Candle1m", "DerivativesMetric", "Signal", "TradeJournal", "SystemLog", "ScanAudit"]
+__all__ = ["Base", "SymbolMetadata", "Candle1m", "DerivativesMetric", "Signal", "TradeJournal", "SystemLog", "ScanAudit", "ExecutionEvent"]

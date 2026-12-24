@@ -226,6 +226,37 @@ SIGNAL_CHANNEL = "signals:live"
 
 BINANCE_FUTURES_REST = "https://fapi.binance.com"
 BINANCE_FUTURES_TESTNET_REST = "https://testnet.binancefuture.com"
+BINANCE_FUTURES_WS = "wss://fstream.binance.com"
+BINANCE_FUTURES_TESTNET_WS = "wss://stream.binancefuture.com"
+
+# --------------------------------------------------------------------------- #
+# Live execution hard safety limits (non-negotiable caps, even if env is looser)
+# --------------------------------------------------------------------------- #
+HARD_MAX_DAILY_LOSS_PCT = 3.0          # kill switch + flatten + 24h lock at -3%
+DEFAULT_MAX_DAILY_LOSS_PCT = 2.5
+HARD_MAX_OPEN_POSITIONS = 3            # hard cap; default 2
+HARD_MAX_MARGIN_PER_TRADE_PCT = 20.0   # hard cap on initial margin per trade
+EXECUTION_LOCK_HOURS = 24              # lock duration after kill switch / loss limit
+ENTRY_FILL_TIMEOUT_SECONDS = 30        # cancel maker entry if unfilled
+RECONCILE_INTERVAL_SECONDS = 45        # 30-60s reconciliation cadence
+MAKER_ENTRY_TIF = "GTX"                # post-only
+PROTECTIVE_WORKING_TYPE = "MARK_PRICE"
+FUTURES_TAKER_FEE_PCT = 0.05           # 0.05% per side = 0.10% round trip baseline
+FUTURES_MAKER_FEE_PCT = 0.02
+
+# --------------------------------------------------------------------------- #
+# Backtester realistic cost model (all percentages are absolute %, not decimal)
+# --------------------------------------------------------------------------- #
+BACKTEST_FEE_PER_SIDE_PCT = 0.05       # 0.10% round-trip taker
+BACKTEST_SLIPPAGE_PCT = 0.025          # 0.025% per side = 0.05% round-trip
+BACKTEST_FUNDING_RATE_8H_PCT = 0.01    # 0.01% per 8h funding
+BACKTEST_MIN_PROFIT_FACTOR = 1.3       # live promotion gate: PF must be > 1.3
+BACKTEST_MAX_DRAWDOWN_PCT = 15.0       # live promotion gate: DD must be < 15%
+BACKTEST_MIN_TRADES = 20
+BACKTEST_MIN_OOS_TRADES = 10
+BACKTEST_OOS_SPLIT = 0.70              # 70% in-sample / 30% out-of-sample
+# Regime labels used by walk-forward/out-of-sample validation
+BACKTEST_REGIMES = ("trending", "sideways")
 
 # Combined-stream templates used by the single multiplexed WebSocket connection.
 STREAM_TEMPLATES = {

@@ -142,7 +142,7 @@ async def health() -> HealthResponse:
 @app.get("/")
 async def root() -> dict[str, Any]:
     return {"name": settings.APP_NAME, "version": "2.0.0",
-            "docs": "/docs", "health": "/health", "mode": "manual execution only"}
+            "docs": "/docs", "health": "/health", "mode": "signals + opt-in execution"}
 
 
 async def broadcast_signal(payload: dict[str, Any]) -> None:

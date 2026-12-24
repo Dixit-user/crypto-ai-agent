@@ -1,8 +1,9 @@
 """Environment driven settings.
 
-Copy ``.env.example`` to ``.env`` and fill in the values you need.  Nothing in
-this project places orders: API keys are only used for private account / OI
-history endpoints and can be left empty for read-only operation.
+Copy ``.env.example`` to ``.env`` and fill in the values you need.  Execution is
+disabled and dry-run by default: without explicit opt-in nothing in this project
+places orders.  API keys are optional for public market data and only used for
+private account/execution endpoints when you enable them deliberately.
 """
 from __future__ import annotations
 
@@ -90,6 +91,29 @@ class Settings(BaseSettings):
     MAX_LEVERAGE: float = 10.0
     OUTPUT_TOP_N: int = 5
     WATCH_STRONG_CONFIDENCE: int = 70   # radar: "strong watch" vs "early idea"
+
+    # ---- Live futures execution (isolated, opt-in, disabled by default) -- #
+    EXECUTION_ENABLED: bool = False
+    EXECUTION_DRY_RUN: bool = True          # true = validate/log only, never send orders
+    EXECUTION_TESTNET: bool = True          # forced testnet unless explicitly live-confirmed
+    EXECUTION_LIVE_CONFIRM: str = ""        # must equal "I_UNDERSTAND_LIVE_RISK" for live
+    EXECUTION_AUTO_ENTRY: bool = False      # auto-submit published signals when enabled
+    EXECUTION_API_KEY_HYGIENE_CONFIRMED: bool = False  # futures-only, no withdraw, IP whitelist
+    EXECUTION_ENTRY_ORDER_TYPE: str = "LIMIT"  # maker-first LIMIT (GTX) or MARKET
+    EXECUTION_MAKER_TIMEOUT_SECONDS: int = 30
+    EXECUTION_RECONCILE_SECONDS: int = 45   # must stay within 30-60 seconds
+    EXECUTION_MAX_OPEN_POSITIONS: int = 2   # hard cap: 3
+    EXECUTION_MAX_MARGIN_PER_TRADE_PCT: float = 10.0  # hard cap: 20%
+    EXECUTION_MAX_DAILY_LOSS_PCT: float = 2.5         # hard cap: 3.0%
+    EXECUTION_DEFAULT_LEVERAGE: float = 5.0
+    EXECUTION_STATE_PATH: str = str(_ROOT / "reports" / "execution_state.json")
+    EXECUTION_EVENT_PERSISTENCE: bool = True
+
+    # ---- Backtesting cost model (realistic, conservative) ---------------- #
+    BACKTEST_FEE_PER_SIDE_PCT: float = 0.05      # 0.10% round trip
+    BACKTEST_SLIPPAGE_PCT: float = 0.025         # 0.05% round trip
+    BACKTEST_FUNDING_RATE_8H_PCT: float = 0.01   # 0.01% per 8h
+    BACKTEST_OOS_SPLIT: float = 0.70             # 70% in-sample / 30% out-of-sample
 
     # ---- Radar locking / entry quality ----------------------------------- #
     # Keep a published/ranked idea on the board for its full holding window so
@@ -197,6 +221,64 @@ class Settings(BaseSettings):
             raise ValueError("WHALE_TRADE_MIN_USDT must be > 0")
         return value
 
+    @field_validator("EXECUTION_ENTRY_ORDER_TYPE")
+    @classmethod
+    def _valid_entry_order_type(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"LIMIT", "MARKET"}:
+            raise ValueError("EXECUTION_ENTRY_ORDER_TYPE must be LIMIT or MARKET")
+        return normalized
+
+    @field_validator("EXECUTION_RECONCILE_SECONDS")
+    @classmethod
+    def _valid_reconcile_interval(cls, value: int) -> int:
+        if not 30 <= int(value) <= 60:
+            raise ValueError("EXECUTION_RECONCILE_SECONDS must be between 30 and 60")
+        return int(value)
+
+    @field_validator("EXECUTION_MAX_OPEN_POSITIONS")
+    @classmethod
+    def _valid_max_open_positions(cls, value: int) -> int:
+        if not 1 <= int(value) <= 3:
+            raise ValueError("EXECUTION_MAX_OPEN_POSITIONS must be between 1 and 3 (hard cap)")
+        return int(value)
+
+    @field_validator("EXECUTION_MAX_MARGIN_PER_TRADE_PCT")
+    @classmethod
+    def _valid_margin_cap(cls, value: float) -> float:
+        if not 0.0 < float(value) <= 20.0:
+            raise ValueError("EXECUTION_MAX_MARGIN_PER_TRADE_PCT must be > 0 and <= 20 (hard cap)")
+        return float(value)
+
+    @field_validator("EXECUTION_MAX_DAILY_LOSS_PCT")
+    @classmethod
+    def _valid_daily_loss_cap(cls, value: float) -> float:
+        if not 0.0 < float(value) <= 3.0:
+            raise ValueError("EXECUTION_MAX_DAILY_LOSS_PCT must be > 0 and <= 3.0 (hard cap)")
+        return float(value)
+
+    @field_validator("EXECUTION_DEFAULT_LEVERAGE")
+    @classmethod
+    def _valid_execution_leverage(cls, value: float) -> float:
+        if not 1.0 <= float(value) <= 10.0:
+            raise ValueError("EXECUTION_DEFAULT_LEVERAGE must be between 1 and 10")
+        return float(value)
+
+    @field_validator("BACKTEST_FEE_PER_SIDE_PCT", "BACKTEST_SLIPPAGE_PCT",
+                     "BACKTEST_FUNDING_RATE_8H_PCT")
+    @classmethod
+    def _valid_non_negative_cost(cls, value: float) -> float:
+        if float(value) < 0.0:
+            raise ValueError("Backtest cost assumptions cannot be negative")
+        return float(value)
+
+    @field_validator("BACKTEST_OOS_SPLIT")
+    @classmethod
+    def _valid_oos_split(cls, value: float) -> float:
+        if not 0.5 <= float(value) <= 0.85:
+            raise ValueError("BACKTEST_OOS_SPLIT must be between 0.5 and 0.85")
+        return float(value)
+
     @property
     def futures_rest_url(self) -> str:
         return self.BINANCE_FUTURES_REST
@@ -226,6 +308,25 @@ def validate_startup_config(config: Settings | None = None) -> list[str]:
     rest_url = active.BINANCE_FUTURES_REST.strip().lower()
     if not rest_url.startswith(("http://", "https://")):
         errors.append("BINANCE_FUTURES_REST must be an absolute HTTP(S) URL")
+
+    if active.EXECUTION_ENABLED:
+        if not active.EXECUTION_DRY_RUN:
+            if not (key_configured and secret_configured):
+                errors.append("Live/testnet execution requires BINANCE_API_KEY and BINANCE_API_SECRET")
+            if not active.EXECUTION_TESTNET and not active.BINANCE_TESTNET:
+                if active.EXECUTION_LIVE_CONFIRM.strip() != "I_UNDERSTAND_LIVE_RISK":
+                    errors.append(
+                        "Live execution requires EXECUTION_LIVE_CONFIRM=I_UNDERSTAND_LIVE_RISK"
+                    )
+                if not active.EXECUTION_API_KEY_HYGIENE_CONFIRMED:
+                    errors.append(
+                        "Live execution requires EXECUTION_API_KEY_HYGIENE_CONFIRMED=true "
+                        "(futures-only key, withdrawals disabled, VPS IP whitelisted)"
+                    )
+            elif active.EXECUTION_TESTNET != active.BINANCE_TESTNET:
+                errors.append(
+                    "BINANCE_TESTNET and EXECUTION_TESTNET must agree when execution is enabled"
+                )
     return errors
 
 

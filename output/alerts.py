@@ -52,14 +52,16 @@ class AlertManager:
             )
         return text + f"💡 {signal.get('reasoning', '')}"
 
-    async def send_telegram(self, text: str) -> bool:
+    async def send_telegram(self, text: str, parse_mode: str | None = "Markdown") -> bool:
         token, chat = self.config.TELEGRAM_BOT_TOKEN, self.config.TELEGRAM_CHAT_ID
         if not token or not chat:
             return False
         session = await self._get_session()
+        payload: dict[str, Any] = {"chat_id": chat, "text": text}
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         try:
-            async with session.post(_TELEGRAM_URL.format(token=token),
-                                    json={"chat_id": chat, "text": text, "parse_mode": "Markdown"}) as response:
+            async with session.post(_TELEGRAM_URL.format(token=token), json=payload) as response:
                 if response.status != 200:
                     logger.warning(f"Telegram alert failed: {response.status} {await response.text()[:200]}")
                     return False
@@ -96,6 +98,76 @@ class AlertManager:
         except aiohttp.ClientError as exc:
             logger.warning(f"Discord alert error: {exc}")
             return False
+
+    # ------------------------------------------------------------------ #
+    # Execution / safety event alerts (plain text to avoid Markdown issues)
+    # ------------------------------------------------------------------ #
+    async def notify_telegram_text(self, text: str) -> bool:
+        """Send a plain-text operational alert to Telegram (no-op if unset)."""
+        return await self.send_telegram(text, parse_mode=None)
+
+    async def notify_trade_fill(self, fill: dict[str, Any]) -> bool:
+        pnl = fill.get("realized_pnl")
+        pnl_text = f" | realized PnL: {float(pnl):+.4f} USDT" if pnl is not None else ""
+        text = (
+            "TRADE FILL\n"
+            f"Symbol: {fill.get('symbol', '?')}\n"
+            f"Side: {fill.get('side', '?')} | Role: {fill.get('role', '?')}\n"
+            f"Status: {fill.get('status', '?')} | Qty: {fill.get('filled_qty', fill.get('quantity', 0))}\n"
+            f"Avg price: {fill.get('avg_price', fill.get('price', 0))}"
+            f"{pnl_text}\n"
+            f"ClientOrderId: {fill.get('client_order_id', fill.get('newClientOrderId', ''))}"
+        )
+        return await self.notify_telegram_text(text)
+
+    async def notify_order_rejection(self, order: dict[str, Any], reason: str = "") -> bool:
+        text = (
+            "ORDER REJECTED\n"
+            f"Symbol: {order.get('symbol', '?')} | Side: {order.get('side', '?')}\n"
+            f"Type: {order.get('type', '?')} | Role: {order.get('role', '?')}\n"
+            f"ClientOrderId: {order.get('client_order_id', order.get('newClientOrderId', ''))}\n"
+            f"Reason: {reason or order.get('reason', 'unknown')}"
+        )
+        return await self.notify_telegram_text(text)
+
+    async def notify_websocket_disconnect(self, stream: str, reason: Any,
+                                          attempt: int = 0) -> bool:
+        text = (
+            "WEBSOCKET DISCONNECTED\n"
+            f"Stream: {stream}\n"
+            f"Reason: {reason}\n"
+            f"Reconnect attempt: {attempt}"
+        )
+        return await self.notify_telegram_text(text)
+
+    async def notify_rate_limit(self, status: int, endpoint: str = "",
+                                retry_after: float | None = None) -> bool:
+        text = (
+            "BINANCE RATE LIMIT\n"
+            f"HTTP status: {status}\n"
+            f"Endpoint: {endpoint or 'unknown'}\n"
+            f"Retry after: {retry_after if retry_after is not None else 'unspecified'}s"
+        )
+        return await self.notify_telegram_text(text)
+
+    async def notify_risk_lock(self, reason: str, locked_until: Any = None) -> bool:
+        text = (
+            "SAFETY LOCK ACTIVATED\n"
+            f"Reason: {reason}\n"
+            f"Locked until: {locked_until or '24h from now'}\n"
+            "Open orders cancelled and open positions flattened."
+        )
+        return await self.notify_telegram_text(text)
+
+    async def notify_reconciliation(self, report: dict[str, Any]) -> bool:
+        text = (
+            "EXECUTION RECONCILIATION\n"
+            f"Positions: +{report.get('positions_added', 0)} / -{report.get('positions_removed', 0)} "
+            f"({report.get('exchange_positions', 0)} on exchange)\n"
+            f"Orders: +{report.get('orders_added', 0)} / -{report.get('orders_removed', 0)}\n"
+            f"Warnings: {report.get('warnings', [])}"
+        )
+        return await self.notify_telegram_text(text)
 
     async def notify_signal(self, signal: dict[str, Any]) -> None:
         text = self.format_signal(signal)

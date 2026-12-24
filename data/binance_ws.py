@@ -23,7 +23,8 @@ class BinanceWebSocketManager:
                  on_depth: StreamHandler, on_mark_price: StreamHandler,
                  on_ticker_arr: StreamHandler | None = None,
                  on_force_order: StreamHandler | None = None,
-                 config: Any = settings) -> None:
+                 config: Any = settings,
+                 alerts: Any | None = None) -> None:
         self.symbols = [symbol.lower() for symbol in symbols]
         self.on_kline = on_kline
         self.on_agg_trade = on_agg_trade
@@ -32,6 +33,7 @@ class BinanceWebSocketManager:
         self.on_ticker_arr = on_ticker_arr
         self.on_force_order = on_force_order
         self.config = config
+        self.alerts = alerts
         self.base_url = ("wss://stream.binancefuture.com" if config.BINANCE_TESTNET
                          else "wss://fstream.binance.com")
         self.running = False
@@ -108,6 +110,13 @@ class BinanceWebSocketManager:
             except Exception as exc:
                 self._connection_errors += 1
                 logger.warning(f"WebSocket disconnected ({exc}); reconnecting in {backoff}s")
+                if self.alerts is not None:
+                    try:
+                        await self.alerts.notify_websocket_disconnect(
+                            host, exc, self._connection_errors
+                        )
+                    except Exception as alert_exc:  # noqa: BLE001 - alerting must not stop WS recovery
+                        logger.debug(f"WebSocket disconnect alert failed: {alert_exc}")
                 host_index = (host_index + 1) % len(self.hosts)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, max_backoff)
