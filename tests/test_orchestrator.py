@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from main import TradingAgent
 from scripts.smoke_pipeline import synthetic_snapshot
@@ -67,3 +68,47 @@ def test_scan_once_deduplicates_identical_setups(monkeypatch):
     first, second = asyncio.run(run())
     assert first
     assert second == []
+
+
+def test_rest_refreshes_stale_symbol_even_when_websocket_is_active(monkeypatch):
+    agent = TradingAgent(no_ws=False)
+    agent.status = "RUNNING"
+    agent.ws = object()
+    agent._last_rest_refresh = 0.0
+    agent._ws_last_seen["kline"] = time.monotonic()
+    agent.state.snapshots["AAAUSDT"] = {
+        "candles_1m": [{"time": int(time.time() * 1000) - 180_000}],
+        "oi_15m_ago": 1.0,
+    }
+
+    refreshed = []
+
+    async def quote_volumes():
+        return {"AAAUSDT": 50_000_000.0}
+
+    async def funding_rates():
+        return {"AAAUSDT": 0.0}
+
+    async def klines(symbol, interval, limit):
+        refreshed.append((symbol, interval, limit))
+        return []
+
+    async def depth(symbol):
+        return {"bids": [], "asks": []}
+
+    async def oi_history(symbol):
+        return []
+
+    async def cache_snapshot(symbol, snapshot):
+        return None
+
+    monkeypatch.setattr(agent.rest, "all_quote_volumes", quote_volumes)
+    monkeypatch.setattr(agent.rest, "all_funding_rates", funding_rates)
+    monkeypatch.setattr(agent.rest, "klines", klines)
+    monkeypatch.setattr(agent.rest, "depth", depth)
+    monkeypatch.setattr(agent.rest, "open_interest_hist", oi_history)
+    monkeypatch.setattr(agent.cache, "set_snapshot", cache_snapshot)
+
+    asyncio.run(agent._ensure_fresh_market_data())
+
+    assert refreshed == [("AAAUSDT", "1m", 10)]

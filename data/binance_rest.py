@@ -5,9 +5,15 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
+from threading import Lock, local
 from typing import Any
 
-import aiohttp
+from binance_common.configuration import ConfigurationRestAPI
+from binance_common.errors import Error as BinanceSDKError
+from binance_common.errors import RateLimitBanError
+from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
+    DerivativesTradingUsdsFutures,
+)
 
 from analysis import indicators as ind
 from config import constants as C
@@ -18,6 +24,19 @@ from utils.helpers import aggregate_candles
 from utils.logger import logger
 
 
+def _normalize_sdk_value(value: Any) -> Any:
+    actual_instance = getattr(value, "actual_instance", None)
+    if actual_instance is not None:
+        return _normalize_sdk_value(actual_instance)
+    if isinstance(value, list):
+        return [_normalize_sdk_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _normalize_sdk_value(item) for key, item in value.items()}
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return _normalize_sdk_value(to_dict())
+    return value
+
 
 class BinanceREST:
     def __init__(self, config: Any = settings) -> None:
@@ -26,7 +45,15 @@ class BinanceREST:
         if getattr(config, "BINANCE_TESTNET", False) and base_url == C.BINANCE_FUTURES_REST:
             base_url = C.BINANCE_FUTURES_TESTNET_REST
         self.base_url = base_url
-        self._session: aiohttp.ClientSession | None = None
+        self._sdk_configuration = ConfigurationRestAPI(
+            base_path=self.base_url,
+            timeout=15_000,
+            retries=3,
+            backoff=1_000,
+        )
+        self._sdk_thread_local = local()
+        self._sdk_clients: list[DerivativesTradingUsdsFutures] = []
+        self._sdk_clients_lock = Lock()
         self._semaphore = asyncio.Semaphore(int(getattr(config, "REST_CONCURRENCY", 12)))
         # Client-side request-weight budget. Binance allows 2400/min; stay below it so a
         # full-universe seed (~500 contracts x (5 for klines + 2 for depth)) never trips a ban.
@@ -38,14 +65,35 @@ class BinanceREST:
         self._server_time_offset_ms: float = 0.0  # local_ms - server_ms
         self._last_server_time_sync: float = 0.0
 
+    def _sdk_client_for_thread(self) -> DerivativesTradingUsdsFutures:
+        client = getattr(self._sdk_thread_local, "client", None)
+        if client is None:
+            client = DerivativesTradingUsdsFutures(config_rest_api=self._sdk_configuration)
+            self._sdk_thread_local.client = client
+            with self._sdk_clients_lock:
+                self._sdk_clients.append(client)
+        return client
+
+    def _invoke_sdk(self, method_name: str, args: tuple[Any, ...],
+                    kwargs: dict[str, Any]) -> Any:
+        rest_api = self._sdk_client_for_thread().rest_api
+        response = getattr(rest_api, method_name)(*args, **kwargs)
+        return _normalize_sdk_value(response.data())
+
+    async def _sdk_get(self, method_name: str, *args: Any,
+                       request_weight: int = 1, **kwargs: Any) -> Any:
+        await self._acquire_weight(request_weight)
+        async with self._semaphore:
+            return await asyncio.to_thread(self._invoke_sdk, method_name, args, kwargs)
+
     async def sync_server_time(self) -> None:
         """Sync local clock with Binance server time.
 
-        Calls GET /fapi/v1/time and stores the offset so that all timestamps
-        used in the system are normalized to Binance server time.
+        Uses the official SDK and stores the offset so timestamps are normalized
+        to Binance server time.
         """
         try:
-            payload = await self._get("/fapi/v1/time", weight=1)
+            payload = await self._sdk_get("check_server_time")
             server_time_ms = int(payload.get("serverTime", 0))
             if server_time_ms > 0:
                 import time as _time
@@ -62,7 +110,9 @@ class BinanceREST:
                     f"Synced server time: server={server_time_ms}, "
                     f"offset={self._server_time_offset_ms}ms"
                 )
-        except Exception as exc:  # noqa: BLE001 - never block on time sync failure
+        except RateLimitBanError:
+            raise
+        except (BinanceSDKError, ValueError, TypeError) as exc:
             logger.debug(f"Server time sync failed: {exc}")
 
     def server_now_ms(self) -> int:
@@ -99,54 +149,17 @@ class BinanceREST:
                         break
             await asyncio.sleep(wait)
 
-    async def _session_obj(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
-        return self._session
-
     async def close(self) -> None:
-        if self._session and not self._session.closed:
-            await self._session.close()
-
-    async def _get(self, path: str, params: dict[str, Any] | None = None,
-                   weight: int = 1) -> Any:
-        """GET with a weight budget, 429 backoff, and hard stop on 418 bans."""
-        attempts = 3
-        status = 0
-        text = ""
-        for attempt in range(attempts):
-            await self._acquire_weight(weight)
-            wait = 0.0
-            async with self._semaphore:
-                session = await self._session_obj()
-                async with session.get(f"{self.base_url}{path}", params=params or {}) as response:
-                    status = response.status
-                    text = await response.text()
-                    if status == 200:
-                        return await response.json(content_type=None)
-                    retry_after = response.headers.get("Retry-After", "")
-                    try:
-                        retry_seconds = float(retry_after)
-                    except ValueError:
-                        retry_seconds = 0.0
-                    if status == 418:
-                        raise RuntimeError(
-                            f"Binance {path} IP-banned (418); Retry-After "
-                            f"{retry_after or 'unknown'}s - stop REST calls until it expires"
-                        )
-                    if status == 429:
-                        wait = min(max(retry_seconds, 2.0 * (attempt + 1)), 60.0)
-                    elif status >= 500:
-                        wait = min(1.0 * (attempt + 1), 10.0)
-            if wait <= 0 or attempt == attempts - 1:
-                break
-            logger.warning(f"Binance {path} returned {status}; retrying in {wait:.0f}s")
-            await asyncio.sleep(wait)
-        raise RuntimeError(f"Binance {path} returned {status}: {text[:200]}")
+        with self._sdk_clients_lock:
+            clients, self._sdk_clients = self._sdk_clients, []
+        for client in clients:
+            # The SDK exposes no public REST close method.
+            client.rest_api._session.close()
+        self._sdk_thread_local = local()
 
     async def exchange_info(self) -> dict[str, dict[str, Any]]:
         """Return active USDT-M perpetual contracts keyed by symbol."""
-        payload = await self._get("/fapi/v1/exchangeInfo")
+        payload = await self._sdk_get("exchange_information")
         result: dict[str, dict[str, Any]] = {}
         for item in payload.get("symbols", []):
             if item.get("quoteAsset") != "USDT" or item.get("contractType") != "PERPETUAL":
@@ -167,9 +180,13 @@ class BinanceREST:
     async def klines(self, symbol: str, interval: str = "1m", limit: int = C.HISTORICAL_KLINES) -> list[Candle]:
         limit = min(int(limit), 1500)
         weight = 10 if limit > 1000 else 5 if limit >= 500 else 2 if limit >= 100 else 1
-        payload = await self._get("/fapi/v1/klines", {
-            "symbol": symbol, "interval": interval, "limit": limit,
-        }, weight=weight)
+        payload = await self._sdk_get(
+            "kline_candlestick_data",
+            symbol,
+            interval,
+            limit=limit,
+            request_weight=weight,
+        )
         raw_candles = [{
             "time": int(row[0]),
             "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]),
@@ -186,8 +203,11 @@ class BinanceREST:
         return valid_candles
 
     async def ticker_24h(self, symbol: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
-        params = {"symbol": symbol} if symbol else None
-        return await self._get("/fapi/v1/ticker/24hr", params, weight=1 if symbol else 40)
+        return await self._sdk_get(
+            "ticker24hr_price_change_statistics",
+            symbol=symbol,
+            request_weight=1 if symbol else 40,
+        )
 
     async def all_quote_volumes(self) -> dict[str, float]:
         payload = await self.ticker_24h()
@@ -196,9 +216,15 @@ class BinanceREST:
     async def depth(self, symbol: str, limit: int = 50) -> dict[str, list[dict[str, float]]]:
         """Top-of-book snapshot used to seed the liquidity filter before WS depth arrives."""
         try:
-            payload = await self._get("/fapi/v1/depth", {"symbol": symbol, "limit": min(int(limit), 100)},
-                                      weight=5 if limit > 50 else 2)
-        except (RuntimeError, ValueError, TypeError) as exc:
+            payload = await self._sdk_get(
+                "order_book",
+                symbol,
+                limit=min(int(limit), 100),
+                request_weight=5 if limit > 50 else 2,
+            )
+        except RateLimitBanError:
+            raise
+        except (BinanceSDKError, ValueError, TypeError) as exc:
             logger.debug(f"Order book unavailable for {symbol}: {exc}")
             return {"bids": [], "asks": []}
         return {
@@ -208,17 +234,21 @@ class BinanceREST:
 
     async def funding_rate(self, symbol: str) -> float:
         try:
-            payload = await self._get("/fapi/v1/premiumIndex", {"symbol": symbol})
+            payload = await self._sdk_get("mark_price", symbol=symbol)
             return float(payload.get("lastFundingRate", 0.0))
-        except (RuntimeError, ValueError, TypeError) as exc:
+        except RateLimitBanError:
+            raise
+        except (BinanceSDKError, ValueError, TypeError) as exc:
             logger.debug(f"Funding rate unavailable for {symbol}: {exc}")
             return 0.0
 
     async def all_funding_rates(self) -> dict[str, float]:
         try:
-            payload = await self._get("/fapi/v1/premiumIndex", weight=10)
+            payload = await self._sdk_get("mark_price", request_weight=10)
             return {item["symbol"]: float(item.get("lastFundingRate", 0.0)) for item in payload}
-        except (RuntimeError, ValueError, TypeError) as exc:
+        except RateLimitBanError:
+            raise
+        except (BinanceSDKError, ValueError, TypeError) as exc:
             logger.debug(f"Funding rates unavailable: {exc}")
             return {}
 
@@ -230,11 +260,16 @@ class BinanceREST:
         if not 1 <= limit <= 500:
             raise ValueError("Open-interest history limit must be between 1 and 500")
         try:
-            payload = await self._get("/futures/data/openInterestHist", {
-                "symbol": symbol, "period": period, "limit": limit,
-            })
+            payload = await self._sdk_get(
+                "open_interest_statistics",
+                symbol,
+                period,
+                limit=limit,
+            )
             return [float(row["sumOpenInterestValue"]) for row in payload]
-        except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except RateLimitBanError:
+            raise
+        except (BinanceSDKError, ValueError, TypeError, KeyError) as exc:
             logger.debug(f"OI history unavailable for {symbol}: {exc}")
             return []
 
@@ -243,9 +278,11 @@ class BinanceREST:
         if not 1 <= limit <= 1000:
             raise ValueError("Funding history limit must be between 1 and 1000")
         try:
-            payload = await self._get("/fapi/v1/fundingRate", {
-                "symbol": symbol, "limit": limit,
-            })
+            payload = await self._sdk_get(
+                "get_funding_rate_history",
+                symbol=symbol,
+                limit=limit,
+            )
             return [
                 {
                     "funding_time": float(row["fundingTime"]),
@@ -253,7 +290,9 @@ class BinanceREST:
                 }
                 for row in payload
             ]
-        except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except RateLimitBanError:
+            raise
+        except (BinanceSDKError, ValueError, TypeError, KeyError) as exc:
             logger.debug(f"Funding history unavailable for {symbol}: {exc}")
             return []
 
@@ -348,12 +387,13 @@ class BinanceREST:
                         symbol, volumes.get(symbol, 0.0), fundings.get(symbol, 0.0)
                     )
                     return symbol, state
-                except (RuntimeError, ValueError, aiohttp.ClientError) as exc:
+                except RateLimitBanError:
+                    raise
+                except (BinanceSDKError, RuntimeError, ValueError, TypeError) as exc:
                     logger.warning(f"Skipping {symbol} during seed: {exc}")
                     return None
 
-            results = await asyncio.gather(*(process_symbol(s) for s in batch),
-                                           return_exceptions=True)
+            results = await asyncio.gather(*(process_symbol(s) for s in batch))
 
             for result in results:
                 if isinstance(result, tuple) and result[0] is not None:

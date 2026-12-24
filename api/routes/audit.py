@@ -5,14 +5,55 @@ these endpoints are read-only diagnostics for calibration.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from config.settings import settings
 from database import crud
 from filters import scanner
 
 router = APIRouter(prefix="/audit", tags=["audit"])
+
+_MIN_SCAN_FRESHNESS_SECONDS = 120
+
+
+def _scan_freshness(entry: dict[str, Any] | None) -> dict[str, Any]:
+    timestamp = (entry or {}).get("timestamp")
+    if isinstance(timestamp, datetime):
+        scanned_at = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+    else:
+        try:
+            scanned_at = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+            if scanned_at.tzinfo is None:
+                scanned_at = scanned_at.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            scanned_at = None
+
+    if scanned_at is None:
+        return {
+            "stale": True,
+            "last_scan_at": None,
+            "age_seconds": None,
+            "message": "No valid scan timestamp; start or restart the agent to refresh market data.",
+        }
+
+    age_seconds = max(0.0, (datetime.now(timezone.utc) - scanned_at.astimezone(timezone.utc)).total_seconds())
+    freshness_limit = max(
+        _MIN_SCAN_FRESHNESS_SECONDS,
+        float(settings.SCAN_INTERVAL_SECONDS) * 2,
+    )
+    stale = age_seconds > freshness_limit
+    return {
+        "stale": stale,
+        "last_scan_at": scanned_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "age_seconds": round(age_seconds),
+        "message": (
+            "The agent has stopped scanning. Start or restart the agent to get current futures opportunities."
+            if stale else ""
+        ),
+    }
 
 
 def _response(entry: dict[str, Any] | None) -> dict[str, Any]:
@@ -23,8 +64,9 @@ def _response(entry: dict[str, Any] | None) -> dict[str, Any]:
             "timestamp": None,
             "summary": {},
             "rows": [],
+            **_scan_freshness(entry),
         }
-    return {"available": True, **entry}
+    return {"available": True, **entry, **_scan_freshness(entry)}
 
 
 @router.get("/latest")
@@ -44,7 +86,10 @@ async def latest_opportunities() -> dict[str, Any]:
     if not entry:
         entry = scanner.read_audit_snapshot()
     opportunities = ((entry or {}).get("summary") or {}).get("opportunities") or []
-    return {"count": len(opportunities), "opportunities": opportunities}
+    freshness = _scan_freshness(entry)
+    if freshness["stale"]:
+        opportunities = []
+    return {"count": len(opportunities), "opportunities": opportunities, **freshness}
 
 
 @router.get("")

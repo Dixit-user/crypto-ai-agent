@@ -90,9 +90,12 @@ class MarketState:
         is_closed = bool(kline.get("x", False))
 
         # ---- V3 Phase 3 - Event Deduplication ----
-        event_id = f"{symbol}:{interval}:{candle['time']}"
+        event_id = (
+            f"{symbol}:{interval}:{candle['time']}:"
+            f"{candle['open']}:{candle['high']}:{candle['low']}:"
+            f"{candle['close']}:{candle['volume']}:{candle['trades_count']}"
+        )
         if event_id in self._event_dedup[symbol]:
-            # Duplicate event - skip silently
             return
         self._event_dedup[symbol].add(event_id)
         # Prune old dedup entries to prevent unbounded growth
@@ -246,8 +249,11 @@ class MarketState:
         cvd_minutes = range(minute - CVD_WINDOW_MINUTES + 1, minute + 1)
         cvd = sum(self._cvd_buckets[symbol].get(m, 0.0) for m in cvd_minutes)
         cvd_5m_ago = sum(value for m, value in self._cvd_buckets[symbol].items() if m <= minute - 5)
-        history = [sum(self._cvd_buckets[symbol].get(m, 0.0) for m in range(0, current + 1))
-                   for current in cvd_minutes]
+        history = []
+        cumulative_cvd = 0.0
+        for current in cvd_minutes:
+            cumulative_cvd += self._cvd_buckets[symbol].get(current, 0.0)
+            history.append(cumulative_cvd)
 
         snapshot.update({
             "taker_buy_volume_5m": buy,

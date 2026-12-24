@@ -32,8 +32,8 @@ def volume_profile(candles: Sequence[Candle], buckets: int = 24) -> dict[str, An
         c_low = float(candle["low"])
         c_high = float(candle["high"])
         c_volume = float(candle.get("volume", 0.0))
-        start = max(0, int((c_low - low) / width))
-        end = min(buckets - 1, int((c_high - low) / width))
+        start = min(buckets - 1, max(0, int((c_low - low) / width)))
+        end = min(buckets - 1, max(0, int((c_high - low) / width)))
         if end < start:
             end = start
         per_bucket = c_volume / max(1, end - start + 1)

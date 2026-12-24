@@ -186,8 +186,8 @@ class Settings(BaseSettings):
     @field_validator("RISK_PER_TRADE_PCT")
     @classmethod
     def _valid_risk(cls, value: float) -> float:
-        if not 0 < value <= 2:
-            raise ValueError("RISK_PER_TRADE_PCT must be between 0 and 2")
+        if not 0 < value <= 5:
+            raise ValueError("RISK_PER_TRADE_PCT must be greater than 0 and at most 5")
         return value
 
     @field_validator("WHALE_TRADE_MIN_USDT")
@@ -208,3 +208,25 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
+
+def validate_startup_config(config: Settings | None = None) -> list[str]:
+    """Validate sensitive/runtime configuration without logging secret values."""
+    active = config or settings
+    errors: list[str] = []
+
+    api_key = active.BINANCE_API_KEY.strip()
+    api_secret = active.BINANCE_API_SECRET.strip()
+    placeholders = {"", "your_api_key", "your_secret_key", "safe_dummy_key", "safe_dummy_secret"}
+    key_configured = api_key.lower() not in placeholders
+    secret_configured = api_secret.lower() not in placeholders
+    if key_configured != secret_configured:
+        errors.append("BINANCE_API_KEY and BINANCE_API_SECRET must both be configured or both be empty")
+
+    rest_url = active.BINANCE_FUTURES_REST.strip().lower()
+    if not rest_url.startswith(("http://", "https://")):
+        errors.append("BINANCE_FUTURES_REST must be an absolute HTTP(S) URL")
+    return errors
+
+
+__all__ = ["Settings", "get_settings", "settings", "validate_startup_config"]

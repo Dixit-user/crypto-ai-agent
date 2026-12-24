@@ -35,7 +35,7 @@ PRICE_CHANGE_MAX_PCT = 5.0
 
 Taker_RATIO_LONG = 1.2
 Taker_RATIO_SHORT = 0.8
-MIN_OI_CHANGE_PCT = 2.0
+MIN_OI_CHANGE_PCT = 0.5
 MAX_FUNDING_RATE = 0.0005                  # 0.05 % (Binance decimal notation)
 
 # --------------------------------------------------------------------------- #
@@ -67,17 +67,17 @@ MIN_SR_DISTANCE_PCT = 0.5
 
 MOS_THRESHOLD = 70.0
 MOS_WEIGHTS = {
-    "liquidity": 0.35,
-    "volatility": 0.25,
-    "derivatives": 0.20,
+    "liquidity": 0.20,
+    "volatility": 0.35,
+    "derivatives": 0.25,
     "structure": 0.20,
 }
 MCP_MIN_QUALITY_SCORE = 60
 MCP_SENTIMENT_MAX_POINTS = 5.0
 MCP_WHALE_MAX_POINTS = 5.0
 SHORTLIST_MIN = 10
-SHORTLIST_MAX = 20
-MAX_SYMBOLS_PER_SECTOR = 3
+SHORTLIST_MAX = 40
+MAX_SYMBOLS_PER_SECTOR = 5
 
 # --------------------------------------------------------------------------- #
 # Phase 3 - Strategy detection

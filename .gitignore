@@ -3,6 +3,12 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .env
+.env.*
+!.env.example
+*.env
+*.zip
+*.pem
+*.key
 logs/
 *.log
 node_modules/
@@ -14,4 +20,5 @@ data/*.sqlite3
 *.db
 *.sqlite
 *.sqlite3
+*.mcp.json
 .DS_Store

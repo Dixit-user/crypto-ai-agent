@@ -47,10 +47,6 @@ class BinanceWebSocketManager:
             )
         )
 
-    async def on_ticker_arr(self, stream: str, data: Any, interval: str) -> None:
-        """Handle market-wide ticker array (!ticker@arr)."""
-        pass
-
     def _stream_names(self, symbols: list[str]) -> list[str]:
         names: list[str] = []
         for symbol in symbols:

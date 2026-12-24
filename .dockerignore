@@ -6,6 +6,5 @@ __pycache__/
 .gitignore
 .env
 logs/
-frontend/node_modules/
-frontend/dist/
+.mcp.json
 *.log

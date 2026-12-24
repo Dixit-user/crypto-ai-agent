@@ -49,6 +49,7 @@ def _apply_htf_context(symbol_data: SymbolData, direction: str, confidence: floa
 def _candle_wick_ratios(candle: dict[str, Any]) -> tuple[float, float, float]:
     open_, high, low, close = (float(candle[k]) for k in ("open", "high", "low", "close"))
     candle_range = high - low
+
     if candle_range <= 0:
         return 0.0, 0.0, 0.0
     body = abs(close - open_)
@@ -368,13 +369,37 @@ def detect_volume_expansion(symbol_data: SymbolData) -> tuple[str | None, str | 
 # --------------------------------------------------------------------------- #
 
 _STRATEGY_REGIME_MAP = {
-    "bull": ["Micro-Momentum", "Volume-Expansion", "Order-Block + FVG", "VWAP-Reclaim"],
-    "bear": ["Micro-Momentum", "Volume-Expansion", "Order-Block + FVG", "VWAP-Reclaim"],
-    "sideways": ["Liquidity-Sweep", "RSI-MACD-Divergence", "Order-Block + FVG"],
-    "high_vol": ["Liquidity-Sweep", "Order-Block + FVG"],
-    "low_vol": ["VWAP-Reclaim", "RSI-MACD-Divergence"],
+    "bull": ["Micro-Momentum", "Volume-Expansion", "Order-Block + FVG", "VWAP-Reclaim", "Trend-Pullback"],
+    "bear": ["Micro-Momentum", "Volume-Expansion", "Order-Block + FVG", "VWAP-Reclaim", "Trend-Pullback"],
+    "sideways": ["Liquidity-Sweep", "RSI-MACD-Divergence", "Order-Block + FVG", "Trend-Pullback"],
+    "high_vol": ["Liquidity-Sweep", "Order-Block + FVG", "Trend-Pullback"],
+    "low_vol": ["VWAP-Reclaim", "RSI-MACD-Divergence", "Trend-Pullback"],
 }
 
+def detect_trend_pullback(symbol_data: SymbolData) -> tuple[str | None, str | None, float]:
+    """Fallback Strategy G - Simple Trend Pullback.
+    Jab koi bhi advanced strategy match na ho, tab ye basic trend-following
+    setup kaam aata hai. Sirf 3 conditions check karta hai.
+    """
+    price = float(symbol_data.get("current_price", 0.0))
+    vwap = float(symbol_data.get("vwap", price))
+    ema_21 = float(symbol_data.get("ema_21", price))
+    rsi = float(symbol_data.get("rsi", 50.0))
+    rvol = float(symbol_data.get("rvol", 0.0))
+
+    # LONG: Price > VWAP > EMA_21, RSI 50-70 (not overbought), decent volume
+    if (price > vwap > ema_21
+        and 50.0 < rsi < 70.0
+        and rvol >= 0.8):
+        return "LONG", "Trend-Pullback", 0.55
+
+    # SHORT: Price < VWAP < EMA_21, RSI 30-50 (not oversold), decent volume
+    if (price < vwap < ema_21
+        and 30.0 < rsi < 50.0
+        and rvol >= 0.8):
+        return "SHORT", "Trend-Pullback", 0.55
+
+    return None, None, 0.0
 
 def detect_strategy(
     symbol_data: SymbolData,
@@ -420,6 +445,7 @@ def detect_strategy(
         "VWAP-Reclaim": detect_vwap_reclaim,
         "RSI-MACD-Divergence": detect_rsi_macd_divergence,
         "Volume-Expansion": detect_volume_expansion,
+        "Trend-Pullback": detect_trend_pullback,
     }
 
     for strategy_name in priority:

@@ -42,6 +42,9 @@ SECTOR_MAP = {
     "FLOKI": "meme", "WIF": "meme",
     "UNI": "defi", "AAVE": "defi", "LINK": "defi", "LDO": "defi",
     "RNDR": "ai", "FET": "ai", "TAO": "ai", "WLD": "ai",
+    "SKYAI": "ai", "AIXBT": "ai", "GRIFFAIN": "ai", "AVAAI": "ai",
+    "KAITO": "ai", "AIOT": "ai", "AIN": "ai", "AIO": "ai",
+    "COAI": "ai", "BLUAI": "ai", "UAI": "ai", "AIA": "ai", "VVV": "ai",
     "ARB": "rollup", "OP": "rollup", "ZK": "rollup",
 }
 
@@ -227,6 +230,7 @@ def _reason_code(stage: str, reason: str) -> str:
             ("zero volume candle", "LIQUIDITY_ZERO_VOLUME_CANDLE"),
         ],
         "volatility": [
+            ("stale data", "VOLATILITY_DATA_STALE"),
             ("insufficient 1m candle", "VOLATILITY_INSUFFICIENT_CANDLES"),
             ("1m atr out of range", "VOLATILITY_ATR_1M_OUT_OF_RANGE"),
             ("3m atr out of range", "VOLATILITY_ATR_3M_OUT_OF_RANGE"),

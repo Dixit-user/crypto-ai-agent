@@ -46,7 +46,7 @@ from mcp.client import MCPClient
 from mcp.fusion import fuse_mcp
 from output.alerts import AlertManager
 from output.dashboard import format_signal_json
-from utils.helpers import iso_utc, now_utc, to_datetime
+from utils.helpers import age_ms, iso_utc, now_utc, to_datetime
 from utils.logger import logger
 
 app = api_main.app
@@ -347,9 +347,18 @@ class TradingAgent:
         async def refresh_one(symbol: str) -> None:
             async with gate:
                 try:
-                    candles = await self.rest.klines(symbol, "1m", limit=10) if stale_kline else None
-                    book = await self.rest.depth(symbol)
                     snapshot = self.state.snapshots.get(symbol, {})
+                    candle_age = age_ms(snapshot)
+                    refresh_klines = (
+                        stale_kline
+                        or candle_age is None
+                        or candle_age > C.MAX_DATA_AGE_MS
+                    )
+                    candles = (
+                        await self.rest.klines(symbol, "1m", limit=10)
+                        if refresh_klines else None
+                    )
+                    book = await self.rest.depth(symbol)
                     oi_updated_at = int(snapshot.get("oi_history_updated_at_ms", 0) or 0)
                     oi_is_stale = (
                         not snapshot.get("oi_15m_ago")
@@ -436,9 +445,15 @@ class TradingAgent:
                 if errors:
                     logger.warning(f"MCP partial/unavailable enrichment for {symbol}: {'; '.join(errors)}")
 
-            await asyncio.gather(
-                *(enrich_before_scan(symbol, data) for symbol, data in snapshots.items())
-            )
+            # MCP enrichment with per-symbol timeout; failures never block a scan.
+            tasks = [
+                asyncio.wait_for(enrich_before_scan(symbol, data), timeout=3.0)
+                for symbol, data in snapshots.items()
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for symbol, result in zip(snapshots.keys(), results):
+                if isinstance(result, Exception):
+                    logger.debug(f"MCP enrichment failed for {symbol}: {result}")
         shortlist = scan_universe(snapshots, self.state.btc_data(), audit_out=audit_rows)
         audit_by_symbol = {row["symbol"]: row for row in audit_rows}
 
@@ -767,16 +782,16 @@ class TradingAgent:
     async def scan_loop(self) -> None:
         while self.status == "RUNNING":
             try:
+                # Scan timeout: 180 seconds max, then skip to the next cycle.
                 await asyncio.wait_for(self.scan_once(), timeout=180.0)
             except asyncio.TimeoutError:
                 logger.error("Scan timed out after 180s - skipping this cycle")
                 await crud.log_system("orchestrator", "WARN", "Scan timeout")
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - keep the 24/7 loop alive
+            except Exception as exc:
                 logger.exception(f"Scan failed: {exc}")
                 await crud.log_system("orchestrator", "ERROR", f"Scan failed: {exc}")
-            # Align the next scan with the next 1-minute candle close.
             now = now_utc()
             wait = max(1.0, settings.SCAN_INTERVAL_SECONDS - now.second - now.microsecond / 1_000_000)
             await asyncio.sleep(wait)
@@ -1134,6 +1149,12 @@ class TradingAgent:
 
 
 async def _main(once: bool, no_ws: bool, with_api: bool) -> None:
+    from config.settings import validate_startup_config
+
+    config_errors = validate_startup_config(settings)
+    if config_errors:
+        raise RuntimeError("Startup configuration validation failed: " + "; ".join(config_errors))
+
     # A single scan works from the REST seed; opening 300+ streams just to exit is wasteful.
     agent = TradingAgent(no_ws=no_ws or once)
     server = None

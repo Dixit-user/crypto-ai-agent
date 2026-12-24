@@ -2,6 +2,7 @@
 import asyncio
 import pytest
 import time
+from datetime import datetime, timedelta, timezone
 from database import crud
 from filters import scanner
 from tests.test_filters_and_risk import make_candles
@@ -31,7 +32,7 @@ def test_mos_calculation_includes_structure_score():
         + 90.0 * C.MOS_WEIGHTS["derivatives"]
         + 100.0 * C.MOS_WEIGHTS["structure"]
     )
-    assert expected == pytest.approx(93.0)
+    assert expected == pytest.approx(90.5)
 
 
 def _symbol(volume: float = 200_000_000.0, symbol: str = "TESTUSDT") -> dict:
@@ -168,9 +169,35 @@ def test_audit_opportunities_endpoint_includes_watch_ideas(monkeypatch):
     ]
 
     async def latest_scan():
-        return {"summary": {"opportunities": opportunities}, "rows": []}
+        return {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "summary": {"opportunities": opportunities},
+            "rows": [],
+        }
 
     monkeypatch.setattr(crud, "latest_scan_audit", latest_scan)
     body = TestClient(app).get("/api/audit/opportunities").json()
 
-    assert body == {"count": 2, "opportunities": opportunities}
+    assert body["count"] == 2
+    assert body["opportunities"] == opportunities
+    assert body["stale"] is False
+
+
+def test_audit_opportunities_hides_a_stale_scan(monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.main import app
+
+    async def latest_scan():
+        return {
+            "timestamp": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+            "summary": {"opportunities": [{"symbol": "BTCUSDT"}]},
+            "rows": [],
+        }
+
+    monkeypatch.setattr(crud, "latest_scan_audit", latest_scan)
+    body = TestClient(app).get("/api/audit/opportunities").json()
+
+    assert body["count"] == 0
+    assert body["opportunities"] == []
+    assert body["stale"] is True
+    assert "start or restart" in body["message"].lower()

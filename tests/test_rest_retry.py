@@ -1,111 +1,146 @@
 import asyncio
+from types import SimpleNamespace
+
+import pytest
+from binance_common.errors import RateLimitBanError
 
 import data.binance_rest as rest_module
 from data.binance_rest import BinanceREST
 from data.data_sync import MarketState
 
 
-class FakeResponse:
-    def __init__(self, status: int, payload=None, headers=None) -> None:
-        self.status = status
-        self._payload = payload if payload is not None else []
-        self.headers = headers or {}
+class FakeSDKResponse:
+    def __init__(self, payload) -> None:
+        self.payload = payload
 
-    async def text(self) -> str:
-        return "{}"
-
-    async def json(self, content_type=None):
-        return self._payload
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc_info):
-        return False
+    def data(self):
+        return self.payload
 
 
-class FakeSession:
-    closed = False
-
-    def __init__(self, responses) -> None:
-        self.responses = list(responses)
-        self.calls = 0
-
-    def get(self, url, params=None):
-        response = self.responses[min(self.calls, len(self.responses) - 1)]
-        self.calls += 1
-        return response
+def _mock_sdk(client, monkeypatch, **methods):
+    rest_api = SimpleNamespace(**methods)
+    monkeypatch.setattr(
+        client,
+        "_sdk_client_for_thread",
+        lambda: SimpleNamespace(rest_api=rest_api),
+    )
+    return rest_api
 
 
-def test_rest_client_retries_rate_limit(monkeypatch):
-    async def no_sleep(_seconds):
-        return None
+def test_sdk_configuration_is_public_and_uses_testnet_base_url():
+    config = SimpleNamespace(
+        BINANCE_TESTNET=True,
+        BINANCE_FUTURES_REST=rest_module.C.BINANCE_FUTURES_REST,
+        BINANCE_API_KEY="placeholder-key",
+        BINANCE_API_SECRET="placeholder-secret",
+        REST_CONCURRENCY=1,
+        REST_WEIGHT_LIMIT=100,
+    )
+    client = BinanceREST(config)
 
-    monkeypatch.setattr(rest_module.asyncio, "sleep", no_sleep)
+    assert client._sdk_configuration.base_path == rest_module.C.BINANCE_FUTURES_TESTNET_REST
+    assert client._sdk_configuration.api_key is None
+    assert client._sdk_configuration.api_secret is None
+
+
+def test_exchange_info_uses_sdk_and_filters_usdt_perpetuals(monkeypatch):
     client = BinanceREST()
-    client._session = FakeSession([
-        FakeResponse(429, headers={"Retry-After": "0"}),
-        FakeResponse(200, payload=[{"ok": True}]),
-    ])
+    payload = SimpleNamespace(to_dict=lambda: {
+        "symbols": [
+            {
+                "symbol": "BTCUSDT",
+                "quoteAsset": "USDT",
+                "contractType": "PERPETUAL",
+                "status": "TRADING",
+                "baseAsset": "BTC",
+                "filters": [
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.10"},
+                    {"filterType": "LOT_SIZE", "minQty": "0.001"},
+                ],
+            },
+            {
+                "symbol": "BTCUSDC",
+                "quoteAsset": "USDC",
+                "contractType": "PERPETUAL",
+                "status": "TRADING",
+                "baseAsset": "BTC",
+                "filters": [],
+            },
+        ]
+    })
+    calls = []
 
-    result = asyncio.run(client._get("/fapi/v1/klines"))
+    _mock_sdk(
+        client,
+        monkeypatch,
+        exchange_information=lambda: (calls.append("exchange_information") or FakeSDKResponse(payload)),
+    )
 
-    assert result == [{"ok": True}]
-    assert client._session.calls == 2
+    result = asyncio.run(client.exchange_info())
+
+    assert calls == ["exchange_information"]
+    assert result == {
+        "BTCUSDT": {
+            "symbol": "BTCUSDT",
+            "base_asset": "BTC",
+            "quote_asset": "USDT",
+            "tick_size": 0.1,
+            "min_qty": 0.001,
+            "is_active": True,
+        }
+    }
 
 
-def test_rest_client_raises_on_client_error(monkeypatch):
-    async def no_sleep(_seconds):
-        return None
-
-    monkeypatch.setattr(rest_module.asyncio, "sleep", no_sleep)
+def test_klines_uses_sdk_and_normalizes_candle_rows(monkeypatch):
     client = BinanceREST()
-    client._session = FakeSession([FakeResponse(400)])
+    rows = [
+        [60_000, "1.0", "1.2", "0.9", "1.1", "5", 119_999, "5.5", 8, "2", "2.2", "0"],
+        [120_000, "1.1", "1.3", "1.0", "1.2", "6", 179_999, "7.0", 9, "3", "3.6", "0"],
+    ]
+    calls = []
 
-    try:
-        asyncio.run(client._get("/fapi/v1/klines"))
-    except RuntimeError as exc:
-        assert "returned 400" in str(exc)
-    else:  # pragma: no cover
-        raise AssertionError("expected RuntimeError")
-    assert client._session.calls == 1
+    _mock_sdk(
+        client,
+        monkeypatch,
+        kline_candlestick_data=lambda *args, **kwargs: (
+            calls.append((args, kwargs)) or FakeSDKResponse(rows)
+        ),
+    )
 
+    result = asyncio.run(client.klines("BTCUSDT", "1m", 2))
 
-def test_rest_client_does_not_send_api_key_headers(monkeypatch):
-    client = BinanceREST()
-    captured = {}
-
-    class Session:
-        closed = False
-
-    def fake_session(**kwargs):
-        captured.update(kwargs)
-        return Session()
-
-    monkeypatch.setattr(rest_module.aiohttp, "ClientSession", fake_session)
-    asyncio.run(client._session_obj())
-
-    assert "headers" not in captured
+    assert calls == [(("BTCUSDT", "1m"), {"limit": 2})]
+    assert [candle["time"] for candle in result] == [60_000, 120_000]
 
 
 def test_open_interest_history_works_without_api_key(monkeypatch):
     client = BinanceREST()
-    monkeypatch.setattr(client.config, "BINANCE_API_KEY", "", raising=False)
     requests = []
 
-    async def fake_get(path, params=None, weight=1):
-        requests.append((path, params, weight))
-        return [
-            {"sumOpenInterestValue": "1000"},
-            {"sumOpenInterestValue": "1050"},
-        ]
+    def fake_open_interest_statistics(symbol, period, limit):
+        requests.append((symbol, period, limit))
+        return FakeSDKResponse([
+            SimpleNamespace(to_dict=lambda: {"sumOpenInterestValue": "1000"}),
+            SimpleNamespace(to_dict=lambda: {"sumOpenInterestValue": "1050"}),
+        ])
 
-    monkeypatch.setattr(client, "_get", fake_get)
+    _mock_sdk(client, monkeypatch, open_interest_statistics=fake_open_interest_statistics)
     history = asyncio.run(client.open_interest_hist("ETHUSDT"))
 
     assert history == [1000.0, 1050.0]
-    assert requests[0][0] == "/futures/data/openInterestHist"
-    assert requests[0][1] == {"symbol": "ETHUSDT", "period": "15m", "limit": 2}
+    assert requests == [("ETHUSDT", "15m", 2)]
+
+
+def test_open_interest_history_propagates_ip_bans(monkeypatch):
+    client = BinanceREST()
+
+    def banned_request(*_args, **_kwargs):
+        raise RateLimitBanError(status_code=418, retry_after=60)
+
+    _mock_sdk(client, monkeypatch, open_interest_statistics=banned_request)
+
+    with pytest.raises(RateLimitBanError):
+        asyncio.run(client.open_interest_hist("ETHUSDT"))
 
 
 def test_market_state_applies_two_point_oi_history():
@@ -124,12 +159,14 @@ def test_market_state_applies_two_point_oi_history():
 def test_funding_history_is_normalized(monkeypatch):
     client = BinanceREST()
 
-    async def fake_get(path, params=None, weight=1):
-        assert path == "/fapi/v1/fundingRate"
-        assert params == {"symbol": "BTCUSDT", "limit": 3}
-        return [{"fundingTime": 1234, "fundingRate": "0.0001"}]
+    def fake_funding_rate_history(symbol, limit):
+        assert symbol == "BTCUSDT"
+        assert limit == 3
+        return FakeSDKResponse([
+            SimpleNamespace(to_dict=lambda: {"fundingTime": 1234, "fundingRate": "0.0001"})
+        ])
 
-    monkeypatch.setattr(client, "_get", fake_get)
+    _mock_sdk(client, monkeypatch, get_funding_rate_history=fake_funding_rate_history)
     history = asyncio.run(client.funding_rate_history("BTCUSDT"))
 
     assert history == [{"funding_time": 1234.0, "funding_rate": 0.0001}]

@@ -169,6 +169,16 @@ def test_market_intelligence_volume_profile_and_regime():
     assert not adaptive or adaptive["min_atr_pct"] <= adaptive["max_atr_pct"]
 
 
+def test_volume_profile_clamps_flat_candle_at_highest_price():
+    profile = volume_profile([
+        {"low": 100.0, "high": 105.0, "volume": 5.0},
+        {"low": 105.0, "high": 105.0, "volume": 3.0},
+    ], buckets=5)
+
+    assert profile["value_area_high"] <= 105.0
+    assert profile["poc"] <= 105.0
+
+
 def test_liquidation_force_order_metrics():
     state = MarketState()
     state.seed_symbol("BTCUSDT", {
@@ -221,6 +231,14 @@ def test_position_sizing_and_leverage_caps():
     leverage, lev_reason = calculate_required_leverage(15_000, 1000, max_leverage=10)
     assert leverage is None
     assert "too high" in lev_reason.lower()
+
+
+def test_position_sizing_uses_configured_risk_without_minimum_clamping():
+    sizing, reason = calculate_position_size(10_000, 100.0, 99.0, risk_per_trade_pct=0.5)
+    assert reason == "OK"
+    assert sizing is not None
+    assert sizing["risk_amount_usdt"] == 50.0
+    assert sizing["position_size_coins"] == 50.0
 
 
 def test_circuit_breakers():

@@ -392,6 +392,13 @@ def build_opportunities(snapshots: dict[str, SymbolData], rows: list[dict[str, A
         data = snapshots.get(symbol)
         if not symbol or not data:
             continue
+        data_age_ms = _num(row.get("data_age_ms"))
+        volatility = (row.get("stages") or {}).get("volatility") or {}
+        if (
+            (data_age_ms is not None and data_age_ms > C.MAX_DATA_AGE_MS)
+            or "stale data" in str(volatility.get("reason") or row.get("final_reason") or "").lower()
+        ):
+            continue
         liquidity = (row.get("stages") or {}).get("liquidity") or {}
         if not liquidity.get("pass"):
             continue

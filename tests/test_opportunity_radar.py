@@ -170,6 +170,15 @@ def test_radar_marks_published_alerts_ready_and_skips_illiquid_symbols():
     assert ideas[0]["tier"] == "READY"
 
 
+def test_radar_skips_stale_market_data():
+    row = make_row()
+    row["data_age_ms"] = radar_module.C.MAX_DATA_AGE_MS + 1
+
+    ideas = build_opportunities({"AAAUSDT": make_snapshot()}, [row], limit=5)
+
+    assert ideas == []
+
+
 def make_bearish_snapshot() -> dict:
     """Price below EMA/VWAP with bearish structure -> momentum says SHORT."""
     snapshot = make_snapshot()

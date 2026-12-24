@@ -1,13 +1,105 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0b0e14" />
-    <title>Crypto Scalping AI · Dashboard</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
-  </body>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crypto Scalping AI — Futures Opportunity Board</title>
+  <meta name="description" content="Binance USDT-M futures Top-5 opportunity board with entry zones, stop loss, targets, live candles and scan audit." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2322d3ee'/%3E%3Cpath d='M18 4 7 18h7l-1 10 12-15h-8z' fill='%23041016'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">⚡</div>
+        <div>
+          <h1>Crypto Scalping AI</h1>
+          <p>Binance USDT-M Futures · Scalp + Intraday · Manual execution only</p>
+        </div>
+      </div>
+      <div class="header-stats" id="header-stats"></div>
+    </header>
+
+    <div id="global-banners" class="banner-stack" aria-live="polite"></div>
+
+    <main class="layout">
+      <section class="signals-column panel">
+        <div class="section-head">
+          <div>
+            <h2>Top <span id="top-n-label">5</span> opportunities</h2>
+            <p id="board-subtitle">Loading ranked ideas…</p>
+          </div>
+          <div class="head-actions">
+            <span class="countdown" id="refresh-countdown"></span>
+            <button class="ghost-button" id="refresh-btn" type="button">Refresh</button>
+          </div>
+        </div>
+        <div id="signal-list" class="signal-list" aria-live="polite"></div>
+      </section>
+
+      <section class="workspace">
+        <section class="panel chart-panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="chart-title">Price chart</h2>
+              <p id="chart-subtitle">Select an opportunity to load live futures candles.</p>
+            </div>
+            <div class="segmented" id="interval-buttons" role="group" aria-label="Chart interval">
+              <button type="button" data-interval="1m">1m</button>
+              <button type="button" data-interval="3m" class="active">3m</button>
+              <button type="button" data-interval="5m">5m</button>
+              <button type="button" data-interval="15m">15m</button>
+              <button type="button" data-interval="1h">1h</button>
+              <button type="button" data-interval="4h">4h</button>
+            </div>
+          </div>
+          <div class="chart-wrap" id="chart-wrap">
+            <canvas id="price-chart" aria-label="Candlestick chart"></canvas>
+            <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+          </div>
+        </section>
+
+        <section class="panel detail-panel" id="detail-panel"></section>
+
+        <section class="panel audit-panel" id="audit-panel"></section>
+
+        <section class="panel backtest-panel" id="backtest-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Backtest</h2>
+              <p>Run a historical Binance USDT-M futures backtest (research only, no orders).</p>
+            </div>
+          </div>
+          <form id="backtest-form" class="backtest-form" autocomplete="off">
+            <label class="field">
+              <span>Symbol</span>
+              <input id="backtest-symbol" name="symbol" list="backtest-symbols" placeholder="e.g. BTCUSDT" required />
+              <datalist id="backtest-symbols"></datalist>
+            </label>
+            <label class="field field-sm">
+              <span>Days</span>
+              <select id="backtest-days" name="days">
+                <option value="3">3 days</option>
+                <option value="7" selected>7 days</option>
+                <option value="14">14 days</option>
+                <option value="30">30 days</option>
+              </select>
+            </label>
+            <button class="primary-button" type="submit" id="backtest-run">Run backtest</button>
+          </form>
+          <div id="backtest-result" class="backtest-result"></div>
+        </section>
+      </section>
+    </main>
+
+    <footer class="footer" id="footer"></footer>
+  </div>
+
+  <noscript>
+    <div class="noscript">JavaScript is required to load live dashboard data from the backend.</div>
+  </noscript>
+  <script src="chart.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
 </html>

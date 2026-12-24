@@ -3,7 +3,7 @@
 Semi-autonomous, **manual-execution** crypto scalping agent for Binance USDT-M perpetual futures.
 It ingests 1m/3m data, filters 300+ contracts, detects Micro-Momentum and Liquidity-Sweep setups,
 prices risk (SL/TP, R:R, position size, leverage), scores every candidate, and publishes a ranked
-Top 3–5 list to a React dashboard, REST API, WebSocket stream and Telegram/Discord/email alerts.
+Top 3–5 list to a web dashboard, REST API, WebSocket stream and Telegram/Discord/email alerts.
 The scanner, signals and backtests are futures-only.
 
 > **The agent never places orders and never touches your API trading permissions.**
@@ -15,13 +15,13 @@ The scanner, signals and backtests are futures-only.
 
 | Phase | What it does |
 | --- | --- |
-| 1 · Data | REST seeding + multiplexed WebSockets: 1m/3m klines, aggTrades (CVD, taker buy/sell), `depth20@100ms`, mark price / funding. A REST reconciliation pass keeps candles, order books and funding fresh when a stream is unavailable. Snapshots mirrored to Redis, candles to TimescaleDB/PostgreSQL. |
+| 1 · Data | Binance USDⓈ-M Futures SDK for REST market data + existing multiplexed WebSockets: 1m/3m klines, aggTrades (CVD, taker buy/sell), `depth20@100ms`, mark price / funding. A REST reconciliation pass keeps candles, order books and funding fresh when a stream is unavailable. Snapshots mirrored to Redis, candles to TimescaleDB/PostgreSQL. The SDK is used for read-only market data; this bot still never places orders. |
 | 2 · Filters | Liquidity → Volatility → Derivatives → Market structure. Survivors get a **MOS** score; only MOS ≥ 70 reach the strategy engine. |
 | 3 · Analysis | EMA 9/21, VWAP (daily reset) + z-score, RSI, ATR 1m/3m, RVOL, MACD, Bollinger, support/resistance, order-book imbalance, liquidity voids. |
 | 4 · Guard | CryptoPanic/Twitter/Reddit headlines + macro calendar blackout. Negative news hard-caps probability; blackout suppresses new signals. |
 | 5 · Prediction | Expected price range (EPR), SL/T1/T2 with ATR + structure + order-book adjustment, R:R ≥ 1:2 (T2 = 1:3), calibrated probability %. |
 | 6 · Risk & score | 0.5–1 % risk sizing, leverage capped at 10×, TQS (0–100) with hard threshold ≥ 75, circuit breakers, Top-N ranking. |
-| 7 · Output | FastAPI REST + WebSocket, React 18 + TradingView Lightweight Charts dashboard, trade journal, alerts. |
+| 7 · Output | FastAPI REST + WebSocket, vanilla HTML/CSS/JS dashboard (custom canvas candlesticks), trade journal, alerts. |
 | 8 · Learning | Every signal's outcome is tracked against subsequent candles; daily summary, weekly performance + calibration report (advisory threshold suggestions), journal sync. |
 
 ### Strategies
@@ -75,6 +75,10 @@ in-process `MarketState`, so the UI shows live data without Redis or Docker. In 
 (agent and API as separate processes/containers) the API reads the Redis snapshots instead;
 if Redis is also unavailable it falls back to the persisted PostgreSQL candles and signals,
 so a plain `python main.py` + `uvicorn` pair still fills the dashboard.
+The API-only process does not run market scans. Run `python main.py --with-api` for a
+single-process live dashboard, or start both the agent and API with Redis in split mode.
+Stored opportunities older than two scan intervals are hidden and the dashboard asks you
+to restart the agent rather than presenting yesterday's prices as current.
 
 If you prefer to run the API separately anyway:
 
@@ -84,19 +88,20 @@ uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 
 The `main:app` ASGI import also exposes this same dashboard API for compatibility.
 
-Run the dashboard in a second terminal:
+Run the dashboard in a second terminal (no npm/build step — plain HTML/CSS/JS):
 
 ```powershell
-cd frontend
-npm install
-npm run dev
-# http://localhost:5173  (Vite proxies /api and /ws to :8000)
+.\start_frontend.bat
+# http://127.0.0.1:5173  (static server; calls the API at http://127.0.0.1:8000)
 ```
 
-The header has a **₹ INR / $ USDT** toggle. INR is the default display currency: signal levels and
-position sizes are converted with a reference USD/INR rate (live hourly refresh, configurable
-fallback). Orders are still placed in **USDT** — Binance levels are shown underneath each rupee
-price, and the chart stays in USDT. Change the default with `DISPLAY_CURRENCY` / `USD_INR_RATE`.
+Alternatively restart the API and open <http://127.0.0.1:8000/ui/> (the backend serves `frontend/`).
+See `frontend/README.md` for details.
+
+The header has a **₹ INR / $ USDT** toggle. INR is the default display currency: levels, position
+sizes and chart prices are converted with a reference USD/INR rate (live hourly refresh, configurable
+fallback). Orders are still placed in **USDT** — the raw USDT entry zone is shown under each rupee
+price. Change the default with `DISPLAY_CURRENCY` / `USD_INR_RATE`.
 
 ## Phase 1 advanced scanner features
 
@@ -170,8 +175,10 @@ and [Binance Python Connectors](https://github.com/binance/binance-connector-pyt
 
 This repository also provides its own **read-only MCP server** (not an official Binance-hosted
 server) through `.vscode/mcp.json`. Reload VS Code after opening the workspace to expose tools for
-24h ticker, klines, OI history, funding history and order book. The server exposes no order,
-withdrawal, transfer or account tools and makes public REST requests without sending API-key headers.
+24h ticker, klines, OI history, funding history and order book. The config uses the project's
+`.venv\Scripts\python.exe` on Windows (change it to `.venv/bin/python` on macOS/Linux). The server
+exposes no order, withdrawal, transfer or account tools and makes public REST requests without
+sending API-key headers. You can also run it directly with `python -m mcp.server`.
 
 ---
 
@@ -184,11 +191,13 @@ docker compose up --build
 
 | Service | Port | Description |
 | --- | --- | --- |
-| `frontend` | 3000 | Nginx-served React dashboard, proxies `/api`, `/health`, `/ws` |
-| `api` | 8000 | FastAPI REST + WebSocket + Swagger at `/docs` |
-| `agent` | – | Scanner/orchestrator (`python main.py`) |
+| `api` | 8000 | FastAPI REST + WebSocket + Swagger at `/docs`; dashboard at <http://localhost:8000/ui/> |
+| `agent` | — | Scanner/orchestrator (`python main.py`) |
 | `postgres` | 5432 | TimescaleDB (hypertables for candles & derivatives) |
 | `redis` | 6379 | Live snapshots, circuit breaker state, signal pub/sub bus |
+
+The API image serves the static `frontend/` dashboard directly at `/ui/`, so there is no separate
+frontend container or Nginx proxy to build.
 
 The agent publishes new signals to the Redis channel `signals:live`; the API process subscribes and
 fans them out to every connected dashboard tab, so the containers stay decoupled.
@@ -242,6 +251,7 @@ Everything is environment-driven (`.env`, see `.env.example`). Key settings:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
+| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | empty | Optional; add credentials to local `.env`, not `.env.example`. Public market data does not require them |
 | `MAX_SYMBOLS` | `0` | `0` = all tradable USDT-M contracts; small values speed up tests |
 | `SCAN_INTERVAL_SECONDS` | `60` | Scan loop aligns to the next 1m candle close |
 | `REST_CONCURRENCY` | `12` | Parallel REST requests during seeding |
@@ -272,6 +282,8 @@ Everything is environment-driven (`.env`, see `.env.example`). Key settings:
 | `EMAIL_*` | disabled | Optional SMTP summary |
 | `MACRO_CALENDAR_PATH` | `config/macro_events.json` | Blackout windows before/after high-impact events |
 
+Copy `.env.example` to `.env` and enter any private credentials there; `.env` is ignored by git.
+
 Thresholds (MOS ≥ 70, TQS ≥ 75, R:R ≥ 1:2, min RVOL/OI change/spread, score weights) live in
 `config/constants.py`. The liquidity floor can be overridden per deployment with
 `MIN_QUOTE_VOLUME_24H`, `MAX_SPREAD_PCT` and `MIN_ORDER_BOOK_DEPTH_USDT` (defaults are
@@ -284,7 +296,9 @@ While locked, the plan levels (entry, stop, targets) stay frozen, but the live c
 every scan — so the card tells a beginner whether price is inside the entry zone, has not
 reached it yet, or has already run too far to chase. The chart auto-selects 3m for scalps and
 15m for intraday ideas and supports 1m/3m/5m/15m/1h/4h; candle timestamps are exchange open
-times shown in your local timezone, and the chart reloads every 15 s.
+times shown in your local timezone, and the chart reloads every 15 s. Symbols whose latest
+candle is stale are excluded from the board; REST refresh now recovers an individual stale
+symbol even while other WebSocket streams remain active.
 Entries are pattern-checked (hammer, engulfing, wide-range continuation) and a pattern only
 counts when the **next closed candle confirms** it, its volume is above average and it forms
 within `PATTERN_SR_MAX_DISTANCE_PCT` of a support/resistance level. A **confirmed reversal
@@ -304,8 +318,9 @@ that also appear in Top opportunities as `on board` (rejected by the strict gate
 watch idea, not a READY alert). Each card also names the **strategy**
 (trend pullback, reversal at support/resistance, breakout continuation) and a confidence band
 (`High` / `Good` / `Moderate` / `Low`) with an explicit note that confidence is setup quality,
-not a win probability. In a very quiet market the
-panel still shows 5 ideas, marked `WATCH` with a "market is quiet" note — it never goes empty.
+not a win probability. In a very quiet but fresh market the panel can show up to 5 ideas,
+marked `WATCH` with a "market is quiet" note. It intentionally shows no trade ideas when
+market data is stale.
 
 ---
 
@@ -355,7 +370,7 @@ engine/       prediction (EPR/SL/TP/probability), risk manager, TQS scoring
 database/     SQLAlchemy models, async CRUD, Alembic migrations
 api/          FastAPI app, routes, schemas, runtime bridge, WS broadcast
 output/       signal formatter, alert channels (Telegram/Discord/email), summaries
-frontend/     React 18 + Vite + Lightweight Charts dashboard
+frontend/     vanilla HTML/CSS/JS dashboard (dependency-free canvas candlesticks)
 scripts/      offline pipeline smoke test, WS/liquidity diagnostics, REST fallback check
 tests/        pytest suite
 main.py       orchestrator + CLI (`--once`, `--no-ws`, `--with-api`)

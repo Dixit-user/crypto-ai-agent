@@ -14,7 +14,9 @@ def calculate_position_size(account_balance: float, entry_price: float, stop_los
     """Risk a fixed fraction of the account; return (sizing, reason)."""
     if account_balance <= 0 or entry_price <= 0:
         return None, "Invalid account balance or entry price"
-    risk_percent = min(max(float(risk_per_trade_pct), 1.0), 2.0)
+    risk_percent = float(risk_per_trade_pct)
+    if not 0.0 < risk_percent <= 100.0:
+        return None, "Risk per trade percentage must be greater than 0 and at most 100"
     risk_amount_usdt = account_balance * (risk_percent / 100.0)
     distance_to_sl_usdt = abs(entry_price - stop_loss)
     if distance_to_sl_usdt <= 0:

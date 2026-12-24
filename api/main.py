@@ -5,10 +5,12 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from api.routes import audit, journal, market, signals
 from api.schemas import HealthResponse
@@ -99,6 +101,11 @@ app.include_router(signals.router, prefix="/api")
 app.include_router(market.router, prefix="/api")
 app.include_router(journal.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
+
+# Dependency-free static dashboard (vanilla HTML/CSS/JS).
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+if _FRONTEND_DIR.is_dir():
+    app.mount("/ui", StaticFiles(directory=str(_FRONTEND_DIR), html=True), name="frontend")
 
 
 def _credential_is_configured(value: str) -> bool:

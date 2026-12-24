@@ -8,7 +8,6 @@ from config import constants as C
 from data.types import SymbolData
 from utils.helpers import age_ms, clamp, pct_change, safe_div
 
-
 def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     """Return (True, volatility_score) or (False, reason)."""
     candles_1m = symbol_data.get("candles_1m", [])
@@ -17,8 +16,6 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     if current_price <= 0 or len(candles_1m) < C.ATR_PERIOD + 1:
         return False, "Insufficient 1m candle history"
 
-    # Reject stale data: if the latest candle is older than MAX_DATA_AGE_MS,
-    # the WebSocket/REST reconciliation is not keeping up.
     data_age_ms = age_ms(symbol_data)
     if data_age_ms is not None and data_age_ms > C.MAX_DATA_AGE_MS:
         return False, f"Stale data: last candle {data_age_ms / 1000:.0f}s old"
@@ -31,11 +28,7 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
         window = atr_window[max(0, end - C.ATR_PERIOD):end]
         if len(window) >= C.ATR_PERIOD:
             atr_history.append(atr(window, C.ATR_PERIOD))
-    atr_30d_avg = (
-        sum(atr_history) / len(atr_history)
-        if atr_history
-        else atr_1m
-    )
+    atr_30d_avg = sum(atr_history) / len(atr_history) if atr_history else atr_1m
     normalized_atr = safe_div(atr_1m, atr_30d_avg, default=1.0)
     atr_expanding = normalized_atr > 1.20
 
@@ -54,14 +47,8 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     adaptive = symbol_data.get("adaptive_volatility_limits") or {}
     adaptive_min = float(adaptive.get("min_atr_pct", C.ATR_1M_MIN_PCT))
     adaptive_max = float(adaptive.get("max_atr_pct", C.ATR_1M_MAX_PCT))
-    # Percentile bounds are guards, not a replacement for safe absolute limits.
-    # The margins preserve adaptation while preventing 10-period overfit.
     min_atr = max(C.ATR_1M_MIN_PCT, adaptive_min * 0.5)
-    max_atr = (
-        effective_atr_1m_max
-        if momentum_mode
-        else min(C.ATR_1M_MAX_PCT, adaptive_max * 2.0)
-    )
+    max_atr = effective_atr_1m_max if momentum_mode else min(C.ATR_1M_MAX_PCT, adaptive_max * 2.0)
     if not (min_atr <= atr_1m_pct <= max_atr):
         return False, f"1m ATR out of adaptive range [{min_atr:.3f}%, {max_atr:.3f}%]: {atr_1m_pct:.3f}%"
 
@@ -75,12 +62,7 @@ def check_volatility(symbol_data: SymbolData) -> Tuple[bool, Union[float, str]]:
     if not (C.PRICE_CHANGE_MIN_PCT <= price_change_1m <= effective_price_change_max):
         return False, f"1m price change out of range: {price_change_1m:.3f}%"
 
-    atr_score = clamp(
-        normalized_atr * 55.0 if atr_expanding
-        else normalized_atr * 50.0,
-        0.0,
-        100.0,
-    )
+    atr_score = clamp(normalized_atr * (55.0 if atr_expanding else 50.0), 0.0, 100.0)
     rvol_score = clamp((rvol / 3.0) * 100.0, 0.0, 100.0)
     volatility_score = atr_score * 0.6 + rvol_score * 0.4
 
